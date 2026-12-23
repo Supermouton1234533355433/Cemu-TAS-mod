@@ -35,6 +35,11 @@
 #include "Cafe/TitleList/TitleList.h"
 #include "Cafe/TitleList/SaveList.h"
 #include "Cafe/CafeSystem.h"
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
+#include "Cafe/OS/libs/swkbd/swkbd.h"
+#if BOOST_OS_WINDOWS
+#include <wx/msw/wrapwin.h>
+#endif
 
 wxIMPLEMENT_APP_NO_MAIN(CemuApp);
 
@@ -461,12 +466,49 @@ void CemuApp::OnAssertFailure(const wxChar* file, int line, const wxChar* func, 
 	cemu_assert_debug(false);
 }
 
+// TAS hotkeys, only active while the game window has focus
+static bool HandleTASKey(wxKeyEvent& event)
+{
+	auto* window = wxDynamicCast(event.GetEventObject(), wxWindow);
+	if (!window || !dynamic_cast<MainWindow*>(wxGetTopLevelParent(window)))
+		return false;
+	if (!CafeSystem::IsTitleRunning() || swkbd_hasKeyboardInputHook())
+		return false;
+	if (event.ControlDown() || event.AltDown())
+		return false;
+
+	int key = event.GetKeyCode();
+#if BOOST_OS_WINDOWS
+	// use the character printed on the key so that non-QWERTY layouts work
+	const int typed = (int)(MapVirtualKeyW(event.GetRawKeyCode(), MAPVK_VK_TO_CHAR) & 0x7FFF);
+	if (typed == '-' || typed == '=')
+		key = typed;
+#endif
+
+	if (key == WXK_SPACE)
+	{
+		if (!event.IsAutoRepeat())
+			LatteTAS::TogglePause();
+	}
+	else if (key == WXK_TAB)
+		LatteTAS::FrameAdvance();
+	else if (key == '-' || key == WXK_NUMPAD_SUBTRACT)
+		LatteTAS::ChangeSpeed(-1);
+	else if (key == '=' || key == '+' || key == WXK_NUMPAD_ADD)
+		LatteTAS::ChangeSpeed(1);
+	else
+		return false;
+	return true;
+}
+
 int CemuApp::FilterEvent(wxEvent& event)
 {
 	if(event.GetEventType() == wxEVT_KEY_DOWN)
 	{
 		const auto& key_event = (wxKeyEvent&)event;
 		g_window_info.set_keystate(fix_raw_keycode(key_event.GetRawKeyCode(), key_event.GetRawKeyFlags()), true);
+		if (HandleTASKey((wxKeyEvent&)event))
+			return Event_Processed;
 	}
 	else if(event.GetEventType() == wxEVT_KEY_UP)
 	{

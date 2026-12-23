@@ -1,3 +1,4 @@
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "Cafe/HW/Latte/Core/LatteOverlay.h"
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "Cafe/HW/Latte/Renderer/Renderer.h"
@@ -514,12 +515,28 @@ void LatteOverlay_translateScreenPosition(ScreenPosition pos, const Vector2f& wi
 	}
 }
 
+static void LatteOverlay_renderTAS(float fontSize)
+{
+	const unsigned long long frame = LatteTAS::frameCount;
+	const double seconds = (double)frame * 1001.0 / 60000.0;
+	const int minutes = (int)(seconds / 60.0);
+
+	ImGui::PushFont(ImGui_GetFont(fontSize));
+	ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
+	ImGui::SetNextWindowBgAlpha(kBackgroundAlpha);
+	if (ImGui::Begin("TAS overlay", nullptr, kPopupFlags))
+	{
+		ImGui::Text("Frame: %llu", frame);
+		ImGui::Text("Time: %02d:%06.3f", minutes, seconds - minutes * 60.0);
+		ImGui::Text("%s  %d%%", LatteTAS::paused ? "PAUSED" : "Running", LatteTAS::speedPercent.load());
+	}
+	ImGui::End();
+	ImGui::PopFont();
+}
+
 void LatteOverlay_render(bool pad_view)
 {
 	const auto& config = GetConfig();
-	if(config.overlay.position == ScreenPosition::kDisabled && config.notification.position == ScreenPosition::kDisabled)
-		return;
-
 	sint32 w = 0, h = 0;
 	if (pad_view && WindowSystem::IsPadWindowOpen())
 		WindowSystem::GetPadWindowPhysSize(w, h);
@@ -543,6 +560,9 @@ void LatteOverlay_render(bool pad_view)
 	
 	if (!ImGui_GetFont(notificationsFontSize))
 		return;
+
+	if (!pad_view)
+		LatteOverlay_renderTAS(overlayFontSize);
 
 	ImVec2 position{}, pivot{};
 	sint32 direction{};

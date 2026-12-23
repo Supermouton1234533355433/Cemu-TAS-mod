@@ -6,6 +6,7 @@
 #include "util/highresolutiontimer/HighResolutionTimer.h"
 #include "config/CemuConfig.h"
 #include "Cafe/CafeSystem.h"
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 
 sint32 s_customVsyncFrequency = -1;
 
@@ -29,6 +30,8 @@ HRTick LatteTime_CalculateTimeBetweenVSync()
 		tick /= 1002ull;
 		tick /= 60ull;
 	}
+	// TAS slow motion / fast forward
+	tick = tick * 100ull / (uint64)LatteTAS::speedPercent.load();
 	return tick;
 }
 
@@ -70,6 +73,7 @@ bool LatteTiming_IsUsingHostDrivenVSync()
 
 void LatteTiming_Init()
 {
+	LatteTAS::Reset();
 	LatteGPUState.timer_frequency = HighResolutionTimer::getFrequency();
 	LatteGPUState.timer_bootUp = HighResolutionTimer::now().getTick();
 	LatteGPUState.timer_nextVSync = LatteGPUState.timer_bootUp + LatteTime_CalculateTimeBetweenVSync();
@@ -80,6 +84,8 @@ void LatteTiming_signalVsync()
 	static uint32 s_vsyncIntervalCounter = 0;
 
 	if (!LatteGPUState.gx2InitCalled)
+		return;
+	if (!LatteTAS::ConsumeVsync())
 		return;
 	s_vsyncIntervalCounter++;
 	uint32 swapInterval = 1;
