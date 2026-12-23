@@ -1,3 +1,4 @@
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "Cafe/OS/libs/snd_core/ax.h"
 #include "Cafe/OS/libs/snd_core/ax_internal.h"
 #include "audio/IAudioAPI.h"
@@ -182,7 +183,7 @@ namespace snd_core
 		tempAudioBlockCounter++;
 		if (tempAudioBlockCounter == AX_FRAMES_PER_GROUP)
 		{
-			if(g_tvAudio)
+			if (g_tvAudio && !LatteTAS::paused)
 				g_tvAudio->FeedBlock(tempTVChannelData);
 
 			tempAudioBlockCounter = 0;
@@ -318,7 +319,7 @@ namespace snd_core
 		tempDRCAudioBlockCounter++;
 		if (tempDRCAudioBlockCounter == AX_FRAMES_PER_GROUP)
 		{
-			if (g_padAudio)
+			if (g_padAudio && !LatteTAS::paused)
 				g_padAudio->FeedBlock(tempDRCChannelData);
 
 			tempDRCAudioBlockCounter = 0;
@@ -491,7 +492,8 @@ namespace snd_core
 				additional_blocks_required = (g_tvAudio && g_tvAudio->NeedAdditionalBlocks()) || (g_padAudio && g_padAudio->NeedAdditionalBlocks());
 		}
 
-		const auto wait_duration = additional_blocks_required ? kWaitDurationFast : kWaitDuration;
+		// TAS: one audio frame per 3ms of emulated time, so follow the selected speed
+		const auto wait_duration = (additional_blocks_required ? kWaitDurationFast : kWaitDuration) * 100 / LatteTAS::speedPercent.load();
 
 		// s_ax_interval_timer increases by the wait period
 		// it can lag behind by multiple periods (up to kTimeout) if there is minor stutter in the CPU thread
@@ -502,6 +504,16 @@ namespace snd_core
 		static auto s_last_check = now_cached();
 
 		const auto now = now_cached();
+
+		// TAS: silence the output while paused, and process no audio while the clock is frozen
+		if (LatteTAS::paused)
+			AXOut_updateDevicePlayState(false);
+		if (!LatteTAS::IsClockRunning())
+		{
+			s_ax_interval_timer = now;
+			return;
+		}
+
 		const auto diff = (now - s_ax_interval_timer);
 
 		if (diff < wait_duration)
@@ -523,7 +535,8 @@ namespace snd_core
 		{
 			if (numQueuedFramesSndGeneric == snd_core::getNumProcessedFrames())
 			{
-				AXOut_updateDevicePlayState(true);
+				if (!LatteTAS::paused)
+					AXOut_updateDevicePlayState(true);
 				snd_core::AXIst_QueueFrame();
 				numQueuedFramesSndGeneric++;
 			}

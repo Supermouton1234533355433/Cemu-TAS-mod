@@ -8,17 +8,23 @@ namespace LatteTAS
 	inline std::atomic<int> pendingSteps{0};
 	inline std::atomic<unsigned long long> frameCount{0};
 	inline std::atomic<int> speedPercent{100};
+	// emulated clock ticks still allowed to pass while paused
+	inline std::atomic<unsigned long long> clockBudget{0};
+	// emulated core clock ticks in one 59.94 Hz frame
+	constexpr unsigned long long ticksPerFrame = 1243125000ull * 1001ull / 60000ull;
 
 	inline void Reset()
 	{
 		paused = false;
 		pendingSteps = 0;
+		clockBudget = 0;
 		frameCount = 0;
 	}
 
 	inline void TogglePause()
 	{
 		pendingSteps = 0;
+		clockBudget = 0;
 		paused = !paused;
 	}
 
@@ -48,8 +54,31 @@ namespace LatteTAS
 			int expected = 1;
 			if (!pendingSteps.compare_exchange_strong(expected, 0))
 				return false;
+			// let the game's clock run for exactly this one frame
+			clockBudget = ticksPerFrame;
 		}
 		frameCount++;
 		return true;
+	}
+
+	inline bool IsClockRunning()
+	{
+		return !paused || clockBudget > 0;
+	}
+
+	// takes the real time passed (in core clock ticks) and returns how much the game gets to see
+	// only call while holding the timer lock
+	inline unsigned long long FilterClock(unsigned long long elapsed)
+	{
+		static unsigned long long remainder = 0;
+		const unsigned long long scaled = elapsed * (unsigned long long)speedPercent.load() + remainder;
+		remainder = scaled % 100;
+		const unsigned long long ticks = scaled / 100;
+		if (!paused)
+			return ticks;
+		unsigned long long budget = clockBudget.load();
+		const unsigned long long granted = ticks < budget ? ticks : budget;
+		clockBudget.compare_exchange_strong(budget, budget - granted);
+		return granted;
 	}
 }

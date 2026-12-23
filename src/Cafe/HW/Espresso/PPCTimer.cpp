@@ -3,6 +3,7 @@
 #include "util/helpers/fspinlock.h"
 #include "util/highresolutiontimer/HighResolutionTimer.h"
 #include "Common/cpu_features.h"
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 
 #if defined(ARCH_X86_64)
 #include <immintrin.h>
@@ -159,6 +160,9 @@ uint64 PPCTimer_getFromRDTSC()
 	elapsedTick <<= 3ull; // *8
 	uint8 timerShiftFactor = ActiveSettings::GetTimerShiftFactor();
 	elapsedTick >>= timerShiftFactor;
+
+	// TAS: freeze while paused and follow the selected speed
+	elapsedTick = LatteTAS::FilterClock(elapsedTick);
 
 	_tickSummary += elapsedTick;
 
