@@ -1,3 +1,4 @@
+#include "Cafe/OS/libs/vpad/TASMovie.h"
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
 #include "Cafe/OS/libs/vpad/vpad.h"
@@ -284,6 +285,8 @@ namespace vpad
 				}
 			}
 			controller->VPADRead(*status, vpad::g_vpad.controller_data[channel].btn_repeat);
+			if (channel == 0)
+				TASMovie::Process(*status);
 			if (error)
 				*error = VPAD_READ_ERR_NONE;
 			return 1;

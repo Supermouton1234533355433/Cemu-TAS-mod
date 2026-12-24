@@ -17,6 +17,8 @@
 //wxgui + misc.
 #include "wxgui.h"
 #include "RamWatchWindow.h"
+#include "TASInputWindow.h"
+#include "Cafe/OS/libs/vpad/TASMovie.h"
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "wxCemuConfig.h"
 #include "interface/WindowSystem.h"
@@ -2281,6 +2283,29 @@ void MainWindow::RecreateMenu()
 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_TITLE_MANAGER, _("&Title Manager"));
 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_DOWNLOAD_MANAGER, _("&Download Manager"));
 
+	// TAS movies always start at game boot, so they are chosen before launching
+	auto addMovieItem = [&](const char* label, bool record, bool recordAfter) {
+		auto* item = toolsMenu->Append(wxID_ANY, label);
+		Bind(wxEVT_MENU, [this, record, recordAfter](wxCommandEvent&) {
+			if (CafeSystem::IsTitleRunning())
+			{
+				wxMessageBox("Restart Cemu and choose this before launching the game.", "TAS movie", wxOK, this);
+				return;
+			}
+			wxFileDialog dialog(this, "TAS movie", "", record ? "movie.txt" : "", "Text files (*.txt)|*.txt",
+				record ? (wxFD_SAVE | wxFD_OVERWRITE_PROMPT) : (wxFD_OPEN | wxFD_FILE_MUST_EXIST));
+			if (dialog.ShowModal() != wxID_OK)
+				return;
+			const fs::path path(dialog.GetPath().ToStdWstring());
+			const bool ok = record ? TASMovie::StartRecording(path) : TASMovie::StartPlayback(path, recordAfter);
+			wxMessageBox(ok ? "Ready. Now launch the game." : "Could not open that movie.", "TAS movie", wxOK, this);
+		}, item->GetId());
+	};
+	addMovieItem("Record TAS movie...", true, false);
+	addMovieItem("Play TAS movie...", false, false);
+	addMovieItem("Play TAS movie, then keep recording...", false, true);
+	auto* tasInputItem = toolsMenu->Append(wxID_ANY, "TASInput");
+	Bind(wxEVT_MENU, [this](wxCommandEvent&) { (new TASInputWindow(this))->Show(); }, tasInputItem->GetId());
 	auto* ramWatchItem = toolsMenu->Append(wxID_ANY, "RAM &watch");
 	Bind(wxEVT_MENU, [this](wxCommandEvent&) { (new RamWatchWindow(this))->Show(); }, ramWatchItem->GetId());
 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_EMULATED_USB_DEVICES, _("&Emulated USB Devices"));

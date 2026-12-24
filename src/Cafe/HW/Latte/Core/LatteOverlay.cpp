@@ -1,3 +1,4 @@
+#include "Cafe/OS/libs/vpad/TASMovie.h"
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "Cafe/HW/Latte/Core/LatteOverlay.h"
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
@@ -529,6 +530,9 @@ static void LatteOverlay_renderTAS(float fontSize)
 		ImGui::Text("Frame: %llu", frame);
 		ImGui::Text("Time: %02d:%06.3f", minutes, seconds - minutes * 60.0);
 		ImGui::Text("%s  %d%%", LatteTAS::paused ? "PAUSED" : "Running", LatteTAS::speedPercent.load());
+		const std::string movie = TASMovie::StatusText();
+		if (!movie.empty())
+			ImGui::TextUnformatted(movie.c_str());
 	}
 	ImGui::End();
 	ImGui::PopFont();

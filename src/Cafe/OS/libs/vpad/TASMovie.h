@@ -1,0 +1,168 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <locale>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
+
+// GamePad movie recording and playback. One line per input read by the game:
+// vsync_frame buttons(hex) left_x left_y right_x right_y
+namespace TASMovie
+{
+	enum class Mode { Off, Record, Play };
+
+	struct Entry
+	{
+		unsigned long long frame;
+		uint32_t hold;
+		float lx, ly, rx, ry;
+	};
+
+	struct State
+	{
+		std::mutex mutex;
+		Mode mode{Mode::Off};
+		bool recordAfterPlayback{false};
+		std::filesystem::path path;
+		std::ofstream out;
+		std::vector<Entry> entries;
+		size_t index{0};
+		uint32_t previousHold{0};
+		long long drift{0};
+		// TASInput: replaces the real controller while enabled
+		bool manual{false};
+		uint32_t manualHold{0};
+		float manualStick[4]{};
+	};
+	inline State g_state;
+
+	inline bool StartRecording(const std::filesystem::path& path)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_state.out = std::ofstream(path, std::ios::trunc);
+		g_state.out.imbue(std::locale::classic());
+		g_state.out.precision(9);
+		g_state.out << "# Cemu TAS movie v1\n";
+		g_state.mode = g_state.out ? Mode::Record : Mode::Off;
+		g_state.index = 0;
+		return g_state.mode == Mode::Record;
+	}
+
+	inline bool StartPlayback(const std::filesystem::path& path, bool recordAfter)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		std::ifstream in(path);
+		g_state.entries.clear();
+		std::string line;
+		while (std::getline(in, line))
+		{
+			if (line.empty() || line[0] == '#')
+				continue;
+			std::istringstream s(line);
+			s.imbue(std::locale::classic());
+			Entry e;
+			if (!(s >> e.frame >> std::hex >> e.hold >> e.lx >> e.ly >> e.rx >> e.ry))
+				return false;
+			g_state.entries.push_back(e);
+		}
+		if (g_state.entries.empty())
+			return false;
+		g_state.path = path;
+		g_state.recordAfterPlayback = recordAfter;
+		g_state.index = 0;
+		g_state.previousHold = 0;
+		g_state.mode = Mode::Play;
+		return true;
+	}
+
+	inline void SetManual(bool enabled, uint32_t buttons, float lx, float ly, float rx, float ry)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		// add the direction bits games expect when a stick is pushed
+		auto direction = [&buttons](float v, uint32_t negative, uint32_t positive) {
+			if (v <= -0.5f)
+				buttons |= negative;
+			else if (v >= 0.5f)
+				buttons |= positive;
+		};
+		direction(lx, 0x40000000, 0x20000000);
+		direction(ly, 0x08000000, 0x10000000);
+		direction(rx, 0x04000000, 0x02000000);
+		direction(ry, 0x00800000, 0x01000000);
+		g_state.manual = enabled;
+		g_state.manualHold = buttons;
+		g_state.manualStick[0] = lx;
+		g_state.manualStick[1] = ly;
+		g_state.manualStick[2] = rx;
+		g_state.manualStick[3] = ry;
+	}
+
+	// called each time the game successfully reads the GamePad
+	template<typename TStatus>
+	void Process(TStatus& status)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		const unsigned long long frame = LatteTAS::frameCount;
+		if (g_state.manual && g_state.mode != Mode::Play)
+		{
+			status.hold = g_state.manualHold;
+			status.trig = g_state.manualHold & ~g_state.previousHold;
+			status.release = g_state.previousHold & ~g_state.manualHold;
+			status.leftStick.x = g_state.manualStick[0];
+			status.leftStick.y = g_state.manualStick[1];
+			status.rightStick.x = g_state.manualStick[2];
+			status.rightStick.y = g_state.manualStick[3];
+		}
+		if (g_state.mode != Mode::Play)
+			g_state.previousHold = status.hold;
+		if (g_state.mode == Mode::Record)
+		{
+			g_state.out << std::dec << frame << ' ' << std::hex << (uint32_t)status.hold << ' '
+				<< (float)status.leftStick.x << ' ' << (float)status.leftStick.y << ' '
+				<< (float)status.rightStick.x << ' ' << (float)status.rightStick.y << std::endl;
+			g_state.index++;
+		}
+		else if (g_state.mode == Mode::Play)
+		{
+			const Entry& e = g_state.entries[g_state.index++];
+			status.hold = e.hold;
+			status.trig = e.hold & ~g_state.previousHold;
+			status.release = g_state.previousHold & ~e.hold;
+			status.leftStick.x = e.lx;
+			status.leftStick.y = e.ly;
+			status.rightStick.x = e.rx;
+			status.rightStick.y = e.ry;
+			g_state.previousHold = e.hold;
+			g_state.drift = (long long)frame - (long long)e.frame;
+			if (g_state.index < g_state.entries.size())
+				return;
+			// end of movie: pause, and optionally carry on recording
+			LatteTAS::pendingSteps = 0;
+			LatteTAS::paused = true;
+			g_state.mode = Mode::Off;
+			if (g_state.recordAfterPlayback)
+			{
+				g_state.out = std::ofstream(g_state.path, std::ios::app);
+				g_state.out.imbue(std::locale::classic());
+				g_state.out.precision(9);
+				g_state.out << '\n';
+				g_state.mode = Mode::Record;
+			}
+		}
+	}
+
+	inline std::string StatusText()
+	{
+		std::scoped_lock lock(g_state.mutex);
+		if (g_state.mode == Mode::Record)
+			return "REC input " + std::to_string(g_state.index);
+		if (g_state.mode == Mode::Play)
+			return "PLAY input " + std::to_string(g_state.index) + "/" + std::to_string(g_state.entries.size()) + "  drift " + std::to_string(g_state.drift);
+		return "";
+	}
+}
