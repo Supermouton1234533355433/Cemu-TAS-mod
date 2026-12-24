@@ -26,7 +26,7 @@ class RamWatchWindow : public wxFrame
 
 public:
 	RamWatchWindow(wxWindow* parent)
-		: wxFrame(parent, wxID_ANY, "RAM watch", wxDefaultPosition, wxSize(560, 400)), m_timer(this)
+		: wxFrame(parent, wxID_ANY, "RAM watch", wxDefaultPosition, wxSize(720, 400)), m_timer(this)
 	{
 		auto* panel = new wxPanel(this);
 		auto* sizer = new wxBoxSizer(wxVERTICAL);
@@ -47,6 +47,8 @@ public:
 		addButton("Add", [this] { AddWatch(); });
 		addButton("Remove", [this] { RemoveWatch(); });
 		addButton("Poke", [this] { Poke(); });
+		addButton("Save list", [this] { SaveAs(); });
+		addButton("Load list", [this] { LoadFrom(); });
 		addButton("Pause / resume", [] { LatteTAS::TogglePause(); });
 		addButton("Frame advance", [] { LatteTAS::FrameAdvance(); });
 		sizer->Add(buttons, 0, wxALL, 5);
@@ -186,17 +188,40 @@ private:
 		return ActiveSettings::GetUserDataPath("ramwatch_{:016x}.txt", m_titleId);
 	}
 
+	void SaveAs()
+	{
+		wxFileDialog dialog(this, "Save watch list", "", "watches.txt", "Text files (*.txt)|*.txt", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+		if (dialog.ShowModal() == wxID_OK)
+			Save(fs::path(dialog.GetPath().ToStdWstring()));
+	}
+
+	void LoadFrom()
+	{
+		wxFileDialog dialog(this, "Load watch list", "", "", "Text files (*.txt)|*.txt", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+		if (dialog.ShowModal() != wxID_OK)
+			return;
+		Load(fs::path(dialog.GetPath().ToStdWstring()));
+		Rebuild();
+		Save();
+	}
+
+	// automatic per-game list
 	void Save() const
 	{
-		std::ofstream file(ListPath());
+		Save(ListPath());
+	}
+
+	void Save(const fs::path& path) const
+	{
+		std::ofstream file(path);
 		for (const auto& w : m_watches)
 			file << std::hex << w.address << ' ' << std::dec << w.type << ' ' << w.name.utf8_string() << '\n';
 	}
 
-	void Load()
+	void Load(const fs::path& path)
 	{
 		m_watches.clear();
-		std::ifstream file(ListPath());
+		std::ifstream file(path);
 		uint32 address;
 		int type;
 		std::string name;
@@ -225,7 +250,7 @@ private:
 		if (CafeSystem::IsTitleRunning() && CafeSystem::GetForegroundTitleId() != m_titleId)
 		{
 			m_titleId = CafeSystem::GetForegroundTitleId();
-			Load();
+			Load(ListPath());
 			Rebuild();
 			return;
 		}

@@ -17,6 +17,7 @@
 //wxgui + misc.
 #include "wxgui.h"
 #include "RamWatchWindow.h"
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "wxCemuConfig.h"
 #include "interface/WindowSystem.h"
 #include "wxHelper.h"
@@ -457,6 +458,8 @@ void MainWindow::OnClose(wxCloseEvent& event)
 
 	event.Skip();
 
+	// TAS: never shut down with the game still paused
+	LatteTAS::Reset();
     CafeSystem::Shutdown();
 	DestroyCanvas();
 }
