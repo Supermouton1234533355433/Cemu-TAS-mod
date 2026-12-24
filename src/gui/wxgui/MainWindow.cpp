@@ -16,6 +16,7 @@
 
 //wxgui + misc.
 #include "wxgui.h"
+#include "RamWatchWindow.h"
 #include "wxCemuConfig.h"
 #include "interface/WindowSystem.h"
 #include "wxHelper.h"
@@ -2276,6 +2277,9 @@ void MainWindow::RecreateMenu()
 	m_memorySearcherMenuItem->Enable(false);
 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_TITLE_MANAGER, _("&Title Manager"));
 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_DOWNLOAD_MANAGER, _("&Download Manager"));
+
+	auto* ramWatchItem = toolsMenu->Append(wxID_ANY, "RAM &watch");
+	Bind(wxEVT_MENU, [this](wxCommandEvent&) { (new RamWatchWindow(this))->Show(); }, ramWatchItem->GetId());
 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_EMULATED_USB_DEVICES, _("&Emulated USB Devices"));
 
 	m_menuBar->Append(toolsMenu, _("&Tools"));
