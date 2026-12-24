@@ -9,6 +9,7 @@
 #include "Cafe/HW/MMU/MMU.h"
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "config/ActiveSettings.h"
+#include "RamSearchWindow.h"
 
 // RAM watch list with poking. Values in Wii U memory are big-endian
 class RamWatchWindow : public wxFrame
@@ -26,7 +27,7 @@ class RamWatchWindow : public wxFrame
 
 public:
 	RamWatchWindow(wxWindow* parent)
-		: wxFrame(parent, wxID_ANY, "RAM watch", wxDefaultPosition, wxSize(720, 400)), m_timer(this)
+		: wxFrame(parent, wxID_ANY, "RAM watch", wxDefaultPosition, wxSize(800, 400)), m_timer(this)
 	{
 		auto* panel = new wxPanel(this);
 		auto* sizer = new wxBoxSizer(wxVERTICAL);
@@ -47,6 +48,13 @@ public:
 		addButton("Add", [this] { AddWatch(); });
 		addButton("Remove", [this] { RemoveWatch(); });
 		addButton("Poke", [this] { Poke(); });
+		addButton("Search", [this] {
+			(new RamSearchWindow(this, [this](uint32 address, int type) {
+				m_watches.push_back({address, type, "found"});
+				Rebuild();
+				Save();
+			}))->Show();
+		});
 		addButton("Save list", [this] { SaveAs(); });
 		addButton("Load list", [this] { LoadFrom(); });
 		addButton("Pause / resume", [] { LatteTAS::TogglePause(); });
