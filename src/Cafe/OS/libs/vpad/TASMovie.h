@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <atomic>
 #include <fstream>
 #include <locale>
 #include <mutex>
@@ -9,12 +10,28 @@
 #include <vector>
 
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
+#include "input/motion/MotionHandler.h"
 
 // GamePad movie recording and playback. One line per input read by the game:
 // vsync_frame buttons(hex) left_x left_y right_x right_y
 namespace TASMovie
 {
 	enum class Mode { Off, Record, Play };
+
+	// acc(3), accMagnitude, accAcceleration, gyroChange(3), gyroOrientation(3), attitude(9)
+	constexpr int kMotionValues = 20;
+
+	template<typename TStatus, typename TFunc>
+	void ForEachMotionValue(TStatus& status, TFunc&& f)
+	{
+		f(status.acc.x); f(status.acc.y); f(status.acc.z);
+		f(status.accMagnitude); f(status.accAcceleration);
+		f(status.gyroChange.x); f(status.gyroChange.y); f(status.gyroChange.z);
+		f(status.gyroOrientation.x); f(status.gyroOrientation.y); f(status.gyroOrientation.z);
+		f(status.dir.x.x); f(status.dir.x.y); f(status.dir.x.z);
+		f(status.dir.y.x); f(status.dir.y.y); f(status.dir.y.z);
+		f(status.dir.z.x); f(status.dir.z.y); f(status.dir.z.z);
+	}
 
 	struct Entry
 	{
@@ -23,7 +40,15 @@ namespace TASMovie
 		float lx, ly, rx, ry;
 		// touchscreen, as raw values. Movies made before touch support have none
 		unsigned touch{0}, tx{0}, ty{0}, validity{3};
+		bool hasMotion{false};
+		float motion[kMotionValues]{};
 	};
+
+	// roll at which New Super Mario Bros. U's platforms stay still
+	constexpr float kRestRoll = -1.0f;
+	// set while the [ and ] keys are held
+	inline std::atomic<bool> tiltLeftKey{false};
+	inline std::atomic<bool> tiltRightKey{false};
 
 	struct State
 	{
@@ -42,6 +67,9 @@ namespace TASMovie
 		float manualStick[4]{};
 		bool manualTouch{false};
 		uint16_t manualTouchX{0}, manualTouchY{0};
+		// tilt in degrees: what is wanted, and what the game saw last
+		float roll{kRestRoll}, pitch{0}, lastRoll{0}, lastPitch{0};
+		float lastAcc[3]{0.0f, -1.0f, 0.0f};
 	};
 	inline State g_state;
 
@@ -79,6 +107,10 @@ namespace TASMovie
 				e.tx = tx;
 				e.ty = ty;
 				e.validity = validity;
+				int count = 0;
+				while (count < kMotionValues && s >> e.motion[count])
+					count++;
+				e.hasMotion = count == kMotionValues;
 			}
 			g_state.entries.push_back(e);
 		}
@@ -112,6 +144,66 @@ namespace TASMovie
 		g_state.manualStick[1] = ly;
 		g_state.manualStick[2] = rx;
 		g_state.manualStick[3] = ry;
+	}
+
+	// roll: positive lowers the right side. pitch: positive raises the top edge. 0/0 is lying flat
+	inline void SetManualMotion(float roll, float pitch)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_state.roll = roll;
+		g_state.pitch = pitch;
+	}
+
+	// builds motion data for the wanted tilt, using the same maths Cemu uses for real controllers
+	// the lock must be held
+	template<typename TStatus>
+	void ApplyMotion(TStatus& status)
+	{
+		// TASInput's values, or the resting position when it is not in use
+		float roll = g_state.manual ? g_state.roll : kRestRoll;
+		const float pitch = g_state.manual ? g_state.pitch : 0.0f;
+		if (tiltLeftKey != tiltRightKey)
+			roll = tiltLeftKey ? -11.0f : 9.0f;
+		constexpr float kRadians = 3.14159265f / 180.0f;
+		constexpr int kSteps = 200;
+		constexpr float kStepTime = 0.1f / kSteps;
+		WiiUMotionHandler handler;
+		handler.processMotionSample(kStepTime, 0, 0, 0, 0, 0, 0); // start from flat
+		MahonySensorFusion fusion; // tracks the same rotation to find gravity
+		auto rotate = [&](float x, float z) {
+			for (int i = 0; i < kSteps; i++)
+			{
+				handler.processMotionSample(kStepTime, x, 0, z, 0, 0, 0);
+				fusion.updateIMU(kStepTime, x, 0, z, 0, 0, 0);
+			}
+		};
+		rotate(pitch * kRadians * 10.0f, 0);
+		rotate(0, roll * kRadians * 10.0f);
+		float q[4];
+		fusion.getQuaternion(q);
+		Quaternionf orientation(q[0], q[1], q[2], q[3]);
+		const auto gravity = orientation.GetVectorZ();
+		handler.processMotionSample(kStepTime, 0, 0, 0, gravity.x, gravity.y, gravity.z);
+		MotionSample sample = handler.getMotionSample();
+
+		float acc[3], angles[3], attitude[9];
+		sample.getVPADAccelerometer(acc);
+		sample.getVPADOrientation(angles);
+		sample.getVPADAttitudeMatrix(attitude);
+		const float magnitude = std::sqrt(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+		const float change = MotionSample::calculateAccAcceleration(g_state.lastAcc, acc);
+		// an instant turn shows up as one frame of fast rotation (revolutions per second)
+		const float perSecond = 60000.0f / 1001.0f / 360.0f;
+		const float values[kMotionValues] = {acc[0], acc[1], acc[2], magnitude, change,
+			-(pitch - g_state.lastPitch) * perSecond, 0.0f, (roll - g_state.lastRoll) * perSecond,
+			angles[0], angles[1], angles[2],
+			attitude[0], attitude[1], attitude[2], attitude[3], attitude[4], attitude[5], attitude[6], attitude[7], attitude[8]};
+		int i = 0;
+		ForEachMotionValue(status, [&](auto& field) { field = values[i++]; });
+		g_state.lastRoll = roll;
+		g_state.lastPitch = pitch;
+		for (int a = 0; a < 3; a++)
+			g_state.lastAcc[a] = acc[a];
 	}
 
 	// position is a fraction of the GamePad screen, from the top left
@@ -154,6 +246,8 @@ namespace TASMovie
 			SetTouch(status, g_state.manualTouch, g_state.manualTouchX, g_state.manualTouchY, g_state.manualTouch ? 0 : 3);
 		}
 		if (g_state.mode != Mode::Play)
+			ApplyMotion(status);
+		if (g_state.mode != Mode::Play)
 			g_state.previousHold = status.hold;
 		if (g_state.mode == Mode::Record)
 		{
@@ -161,7 +255,9 @@ namespace TASMovie
 				<< (float)status.leftStick.x << ' ' << (float)status.leftStick.y << ' '
 				<< (float)status.rightStick.x << ' ' << (float)status.rightStick.y << ' '
 				<< (unsigned)(uint16_t)status.tpData.touch << ' ' << (unsigned)(uint16_t)status.tpData.x << ' '
-				<< (unsigned)(uint16_t)status.tpData.y << ' ' << (unsigned)(uint16_t)status.tpData.validity << std::endl;
+				<< (unsigned)(uint16_t)status.tpData.y << ' ' << (unsigned)(uint16_t)status.tpData.validity;
+			ForEachMotionValue(status, [](auto& field) { g_state.out << ' ' << (float)field; });
+			g_state.out << std::endl;
 			g_state.index++;
 		}
 		else if (g_state.mode == Mode::Play)
@@ -175,6 +271,11 @@ namespace TASMovie
 			status.rightStick.x = e.rx;
 			status.rightStick.y = e.ry;
 			SetTouch(status, e.touch, e.tx, e.ty, e.validity);
+			if (e.hasMotion)
+			{
+				int i = 0;
+				ForEachMotionValue(status, [&](auto& field) { field = e.motion[i++]; });
+			}
 			g_state.previousHold = e.hold;
 			g_state.drift = (long long)frame - (long long)e.frame;
 			if (g_state.index < g_state.entries.size())

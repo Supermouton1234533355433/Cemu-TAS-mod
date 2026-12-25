@@ -37,6 +37,7 @@
 #include "Cafe/CafeSystem.h"
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "Cafe/OS/libs/swkbd/swkbd.h"
+#include "Cafe/OS/libs/vpad/TASMovie.h"
 #if BOOST_OS_WINDOWS
 #include <wx/msw/wrapwin.h>
 #endif
@@ -466,6 +467,24 @@ void CemuApp::OnAssertFailure(const wxChar* file, int line, const wxChar* func, 
 	cemu_assert_debug(false);
 }
 
+// [ and ] tilt the GamePad while held
+static bool HandleTiltKey(wxKeyEvent& event, bool down)
+{
+	int key = event.GetKeyCode();
+#if BOOST_OS_WINDOWS
+	const int typed = (int)(MapVirtualKeyW(event.GetRawKeyCode(), MAPVK_VK_TO_CHAR) & 0x7FFF);
+	if (typed == '[' || typed == ']')
+		key = typed;
+#endif
+	if (key == '[')
+		TASMovie::tiltLeftKey = down;
+	else if (key == ']')
+		TASMovie::tiltRightKey = down;
+	else
+		return false;
+	return true;
+}
+
 // TAS hotkeys, only active while the game window has focus
 static bool HandleTASKey(wxKeyEvent& event)
 {
@@ -484,6 +503,9 @@ static bool HandleTASKey(wxKeyEvent& event)
 	if (typed == '-' || typed == '=')
 		key = typed;
 #endif
+
+	if (HandleTiltKey(event, true))
+		return true;
 
 	if (key == WXK_SPACE)
 	{
@@ -514,12 +536,17 @@ int CemuApp::FilterEvent(wxEvent& event)
 	{
 		const auto& key_event = (wxKeyEvent&)event;
 		g_window_info.set_keystate(fix_raw_keycode(key_event.GetRawKeyCode(), key_event.GetRawKeyFlags()), false);
+		HandleTiltKey((wxKeyEvent&)event, false);
 	}
 	else if(event.GetEventType() == wxEVT_ACTIVATE_APP)
 	{
 		const auto& activate_event = (wxActivateEvent&)event;
 		if(!activate_event.GetActive())
+		{
 			g_window_info.set_keystatesup();
+			TASMovie::tiltLeftKey = false;
+			TASMovie::tiltRightKey = false;
+		}
 	}
 
 	// track if debugger window or its child windows are focused

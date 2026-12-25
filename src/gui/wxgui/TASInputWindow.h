@@ -164,6 +164,21 @@ public:
 		m_touchPad->Bind(wxEVT_LEFT_DOWN, touchAt);
 		m_touchPad->Bind(wxEVT_MOTION, touchAt);
 
+		// motion: degrees of tilt, applied instantly
+		auto* motionRow = new wxBoxSizer(wxHORIZONTAL);
+		auto addAngle = [&](const char* label) {
+			motionRow->Add(new wxStaticText(panel, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+			auto* box = new wxSpinCtrlDouble(panel, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, -90.0, 90.0, 0.0, 1.0);
+			box->SetDigits(1);
+			box->Bind(wxEVT_SPINCTRLDOUBLE, [this](wxSpinDoubleEvent&) { Apply(); });
+			motionRow->Add(box, 0, wxRIGHT, 10);
+			return box;
+		};
+		m_roll = addAngle("Roll (+ right)");
+		m_pitch = addAngle("Pitch (+ top up)");
+		m_roll->SetValue(TASMovie::kRestRoll);
+		sizer->Add(motionRow, 0, wxALL, 8);
+
 		auto* row = new wxBoxSizer(wxHORIZONTAL);
 		auto addButton = [&](const char* label, auto action) {
 			auto* button = new wxButton(panel, wxID_ANY, label);
@@ -178,6 +193,8 @@ public:
 			m_left->Set(0, 0);
 			m_right->Set(0, 0);
 			m_touching->SetValue(false);
+			m_roll->SetValue(TASMovie::kRestRoll);
+			m_pitch->SetValue(0);
 			Apply();
 		});
 		sizer->Add(row, 0, wxALL, 8);
@@ -211,6 +228,8 @@ private:
 			TASMovie::SetManualTouch(m_touching->GetValue(), m_touchX->GetValue() / 853.0f, m_touchY->GetValue() / 479.0f);
 			m_touchPad->Refresh();
 		}
+		if (m_roll && m_pitch)
+			TASMovie::SetManualMotion((float)m_roll->GetValue(), (float)m_pitch->GetValue());
 	}
 
 	wxCheckBox* m_enabled{};
@@ -221,4 +240,6 @@ private:
 	wxSpinCtrl* m_touchX{};
 	wxSpinCtrl* m_touchY{};
 	wxPanel* m_touchPad{};
+	wxSpinCtrlDouble* m_roll{};
+	wxSpinCtrlDouble* m_pitch{};
 };
