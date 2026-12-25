@@ -125,6 +125,45 @@ public:
 		sticks->Add(m_right);
 		sizer->Add(sticks, 0, wxALL, 8);
 
+		// touchscreen: click or drag to touch, untick to release
+		auto* touchRow = new wxBoxSizer(wxHORIZONTAL);
+		m_touching = new wxCheckBox(panel, wxID_ANY, "Touching");
+		m_touchX = new wxSpinCtrl(panel, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 853, 427);
+		m_touchY = new wxSpinCtrl(panel, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 479, 240);
+		touchRow->Add(m_touching, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+		touchRow->Add(new wxStaticText(panel, wxID_ANY, "X "), 0, wxALIGN_CENTER_VERTICAL);
+		touchRow->Add(m_touchX, 0, wxRIGHT, 10);
+		touchRow->Add(new wxStaticText(panel, wxID_ANY, "Y "), 0, wxALIGN_CENTER_VERTICAL);
+		touchRow->Add(m_touchY);
+		sizer->Add(touchRow, 0, wxLEFT | wxRIGHT, 8);
+		m_touchPad = new wxPanel(panel, wxID_ANY, wxDefaultPosition, wxSize(427, 240));
+		m_touchPad->SetBackgroundStyle(wxBG_STYLE_PAINT);
+		sizer->Add(m_touchPad, 0, wxALL, 8);
+		m_touching->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { Apply(); });
+		m_touchX->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent&) { Apply(); });
+		m_touchY->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent&) { Apply(); });
+		m_touchPad->Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+			wxAutoBufferedPaintDC dc(m_touchPad);
+			dc.SetBackground(*wxWHITE_BRUSH);
+			dc.Clear();
+			dc.SetPen(*wxGREY_PEN);
+			dc.SetBrush(*wxTRANSPARENT_BRUSH);
+			dc.DrawRectangle(0, 0, 427, 240);
+			dc.DrawText("GamePad screen", 5, 5);
+			dc.SetBrush(m_touching->GetValue() ? *wxRED_BRUSH : *wxTRANSPARENT_BRUSH);
+			dc.DrawCircle(m_touchX->GetValue() / 2, m_touchY->GetValue() / 2, 5);
+		});
+		auto touchAt = [this](wxMouseEvent& e) {
+			if (!e.LeftIsDown())
+				return;
+			m_touchX->SetValue(std::clamp(e.GetX() * 2, 0, 853));
+			m_touchY->SetValue(std::clamp(e.GetY() * 2, 0, 479));
+			m_touching->SetValue(true);
+			Apply();
+		};
+		m_touchPad->Bind(wxEVT_LEFT_DOWN, touchAt);
+		m_touchPad->Bind(wxEVT_MOTION, touchAt);
+
 		auto* row = new wxBoxSizer(wxHORIZONTAL);
 		auto addButton = [&](const char* label, auto action) {
 			auto* button = new wxButton(panel, wxID_ANY, label);
@@ -138,6 +177,7 @@ public:
 				b->SetValue(false);
 			m_left->Set(0, 0);
 			m_right->Set(0, 0);
+			m_touching->SetValue(false);
 			Apply();
 		});
 		sizer->Add(row, 0, wxALL, 8);
@@ -166,10 +206,19 @@ private:
 		}
 		if (m_left && m_right)
 			TASMovie::SetManual(m_enabled->GetValue(), hold, m_left->X(), m_left->Y(), m_right->X(), m_right->Y());
+		if (m_touchPad)
+		{
+			TASMovie::SetManualTouch(m_touching->GetValue(), m_touchX->GetValue() / 853.0f, m_touchY->GetValue() / 479.0f);
+			m_touchPad->Refresh();
+		}
 	}
 
 	wxCheckBox* m_enabled{};
 	wxCheckBox* m_buttons[kButtons]{};
 	TASStick* m_left{};
 	TASStick* m_right{};
+	wxCheckBox* m_touching{};
+	wxSpinCtrl* m_touchX{};
+	wxSpinCtrl* m_touchY{};
+	wxPanel* m_touchPad{};
 };

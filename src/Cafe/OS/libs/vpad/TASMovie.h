@@ -21,6 +21,8 @@ namespace TASMovie
 		unsigned long long frame;
 		uint32_t hold;
 		float lx, ly, rx, ry;
+		// touchscreen, as raw values. Movies made before touch support have none
+		unsigned touch{0}, tx{0}, ty{0}, validity{3};
 	};
 
 	struct State
@@ -38,6 +40,8 @@ namespace TASMovie
 		bool manual{false};
 		uint32_t manualHold{0};
 		float manualStick[4]{};
+		bool manualTouch{false};
+		uint16_t manualTouchX{0}, manualTouchY{0};
 	};
 	inline State g_state;
 
@@ -68,6 +72,14 @@ namespace TASMovie
 			Entry e;
 			if (!(s >> e.frame >> std::hex >> e.hold >> e.lx >> e.ly >> e.rx >> e.ry))
 				return false;
+			unsigned touch, tx, ty, validity;
+			if (s >> touch >> tx >> ty >> validity)
+			{
+				e.touch = touch;
+				e.tx = tx;
+				e.ty = ty;
+				e.validity = validity;
+			}
 			g_state.entries.push_back(e);
 		}
 		if (g_state.entries.empty())
@@ -102,6 +114,28 @@ namespace TASMovie
 		g_state.manualStick[3] = ry;
 	}
 
+	// position is a fraction of the GamePad screen, from the top left
+	inline void SetManualTouch(bool touching, float x, float y)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_state.manualTouch = touching;
+		if (!touching)
+			return; // games expect the last position to stay after release
+		g_state.manualTouchX = (uint16_t)(x * 3883.0f + 92.0f);
+		g_state.manualTouchY = (uint16_t)(4095.0f - y * 3694.0f - 254.0f);
+	}
+
+	template<typename TStatus>
+	void SetTouch(TStatus& status, unsigned touch, unsigned x, unsigned y, unsigned validity)
+	{
+		status.tpData.touch = (uint16_t)touch;
+		status.tpData.x = (uint16_t)x;
+		status.tpData.y = (uint16_t)y;
+		status.tpData.validity = (uint16_t)validity;
+		status.tpProcessed1 = status.tpData;
+		status.tpProcessed2 = status.tpData;
+	}
+
 	// called each time the game successfully reads the GamePad
 	template<typename TStatus>
 	void Process(TStatus& status)
@@ -117,6 +151,7 @@ namespace TASMovie
 			status.leftStick.y = g_state.manualStick[1];
 			status.rightStick.x = g_state.manualStick[2];
 			status.rightStick.y = g_state.manualStick[3];
+			SetTouch(status, g_state.manualTouch, g_state.manualTouchX, g_state.manualTouchY, g_state.manualTouch ? 0 : 3);
 		}
 		if (g_state.mode != Mode::Play)
 			g_state.previousHold = status.hold;
@@ -124,7 +159,9 @@ namespace TASMovie
 		{
 			g_state.out << std::dec << frame << ' ' << std::hex << (uint32_t)status.hold << ' '
 				<< (float)status.leftStick.x << ' ' << (float)status.leftStick.y << ' '
-				<< (float)status.rightStick.x << ' ' << (float)status.rightStick.y << std::endl;
+				<< (float)status.rightStick.x << ' ' << (float)status.rightStick.y << ' '
+				<< (unsigned)(uint16_t)status.tpData.touch << ' ' << (unsigned)(uint16_t)status.tpData.x << ' '
+				<< (unsigned)(uint16_t)status.tpData.y << ' ' << (unsigned)(uint16_t)status.tpData.validity << std::endl;
 			g_state.index++;
 		}
 		else if (g_state.mode == Mode::Play)
@@ -137,6 +174,7 @@ namespace TASMovie
 			status.leftStick.y = e.ly;
 			status.rightStick.x = e.rx;
 			status.rightStick.y = e.ry;
+			SetTouch(status, e.touch, e.tx, e.ty, e.validity);
 			g_state.previousHold = e.hold;
 			g_state.drift = (long long)frame - (long long)e.frame;
 			if (g_state.index < g_state.entries.size())
