@@ -57,6 +57,11 @@ namespace TASMovie
 		bool recordAfterPlayback{false};
 		std::filesystem::path path;
 		std::ofstream out;
+		// written during playback: input, refresh when recorded, refresh now
+		std::ofstream playLog;
+		std::ofstream recordLog;
+		// Mario's position at this input, for desync hunting
+		float marioX{0}, marioY{0};
 		std::vector<Entry> entries;
 		size_t index{0};
 		uint32_t previousHold{0};
@@ -80,6 +85,9 @@ namespace TASMovie
 		g_state.out.imbue(std::locale::classic());
 		g_state.out.precision(9);
 		g_state.out << "# Cemu TAS movie v1\n";
+		std::filesystem::path logPath = path;
+		logPath += ".reclog.txt";
+		g_state.recordLog = std::ofstream(logPath, std::ios::trunc);
 		g_state.mode = g_state.out ? Mode::Record : Mode::Off;
 		g_state.index = 0;
 		return g_state.mode == Mode::Record;
@@ -117,6 +125,9 @@ namespace TASMovie
 		if (g_state.entries.empty())
 			return false;
 		g_state.path = path;
+		std::filesystem::path logPath = path;
+		logPath += ".playlog.txt";
+		g_state.playLog = std::ofstream(logPath, std::ios::trunc);
 		g_state.recordAfterPlayback = recordAfter;
 		g_state.index = 0;
 		g_state.previousHold = 0;
@@ -228,6 +239,13 @@ namespace TASMovie
 		status.tpProcessed2 = status.tpData;
 	}
 
+	inline void SetDebugPosition(float x, float y)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_state.marioX = x;
+		g_state.marioY = y;
+	}
+
 	// called each time the game successfully reads the GamePad
 	template<typename TStatus>
 	void Process(TStatus& status)
@@ -259,10 +277,12 @@ namespace TASMovie
 			ForEachMotionValue(status, [](auto& field) { g_state.out << ' ' << (float)field; });
 			g_state.out << std::endl;
 			g_state.index++;
+			g_state.recordLog << g_state.index << ' ' << std::dec << frame << ' ' << g_state.marioX << ' ' << g_state.marioY << std::endl;
 		}
 		else if (g_state.mode == Mode::Play)
 		{
 			const Entry& e = g_state.entries[g_state.index++];
+			g_state.playLog << g_state.index << ' ' << e.frame << ' ' << frame << ' ' << g_state.marioX << ' ' << g_state.marioY << std::endl;
 			status.hold = e.hold;
 			status.trig = e.hold & ~g_state.previousHold;
 			status.release = g_state.previousHold & ~e.hold;

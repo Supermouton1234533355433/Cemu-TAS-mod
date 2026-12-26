@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 
 // TAS controls shared between the UI thread and the GPU thread
 namespace LatteTAS
@@ -12,6 +13,32 @@ namespace LatteTAS
 	inline std::atomic<unsigned long long> clockBudget{0};
 	// emulated core clock ticks in one 59.94 Hz frame
 	constexpr unsigned long long ticksPerFrame = 1243125000ull * 1001ull / 60000ull;
+
+	// file requests being processed. The game is held still meanwhile, so that
+	// loading takes the same number of frames however fast the PC reads
+	inline std::atomic<int> fileOpsActive{0};
+	inline std::atomic<long long> lastFileOp{0};
+
+	inline long long NowMs()
+	{
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	struct FileOpScope
+	{
+		FileOpScope() { fileOpsActive++; }
+		~FileOpScope()
+		{
+			lastFileOp = NowMs();
+			fileOpsActive--;
+		}
+	};
+
+	inline bool IsLoading()
+	{
+		// the short extra wait covers the gap between back-to-back requests
+		return fileOpsActive > 0 || NowMs() - lastFileOp < 15;
+	}
 
 	inline void Reset()
 	{
@@ -49,6 +76,8 @@ namespace LatteTAS
 	// called once per vsync, returns false if this vsync must be held back
 	inline bool ConsumeVsync()
 	{
+		if (IsLoading())
+			return false;
 		if (paused)
 		{
 			int expected = 1;
@@ -71,6 +100,8 @@ namespace LatteTAS
 	inline unsigned long long FilterClock(unsigned long long elapsed)
 	{
 		static unsigned long long remainder = 0;
+		if (IsLoading())
+			return 0;
 		const unsigned long long scaled = elapsed * (unsigned long long)speedPercent.load() + remainder;
 		remainder = scaled % 100;
 		const unsigned long long ticks = scaled / 100;

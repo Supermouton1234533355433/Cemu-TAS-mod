@@ -286,7 +286,12 @@ namespace vpad
 			}
 			controller->VPADRead(*status, vpad::g_vpad.controller_data[channel].btn_repeat);
 			if (channel == 0)
+			{
+				// NSMBU (Mario) X and Y position, found with RAM search
+				if (memory_isAddressRangeAccessible(0x408e6d4c, 8))
+					TASMovie::SetDebugPosition(memory_readFloat(0x408e6d4c), memory_readFloat(0x408e6d50));
 				TASMovie::Process(*status);
+			}
 			if (error)
 				*error = VPAD_READ_ERR_NONE;
 			return 1;

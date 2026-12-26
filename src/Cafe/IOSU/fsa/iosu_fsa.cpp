@@ -1,3 +1,4 @@
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "Common/CafeStaticVar.h"
 #include "fsa_types.h"
 #include "iosu_fsa.h"
@@ -840,6 +841,7 @@ namespace iosu
 				cemu_assert(!IOS_ResultIsError(r));
 				if (msg == 0)
 					return; // shutdown signaled
+				LatteTAS::FileOpScope fileOp; // TAS: freeze game time until this is done
 				IPCCommandBody* cmd = MEMPTR<IPCCommandBody>(msg).GetPtr();
 				uint32 clientHandle = (uint32)cmd->devHandle;
 				if (cmd->cmdId == IPCCommandId::IOS_OPEN)
