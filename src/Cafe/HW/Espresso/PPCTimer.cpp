@@ -125,47 +125,8 @@ void PPCTimer_waitForInit()
 FSpinlock sTimerSpinlock;
 
 // thread safe
+// TAS: emulated time comes from the emulated CPU, not from the PC's clock
 uint64 PPCTimer_getFromRDTSC()
 {
-	sTimerSpinlock.lock();
-	_mm_mfence();
-	uint64 rdtscCurrentMeasure = __rdtsc();
-	uint64 rdtscDif = rdtscCurrentMeasure - _rdtscLastMeasure;
-	// optimized max(rdtscDif, 0) without conditionals
-	rdtscDif = rdtscDif & ~(uint64)((sint64)rdtscDif >> 63);
-
-	uint128_t diff{};
-	diff.low = _umul128(rdtscDif, Espresso::CORE_CLOCK, &diff.high);
-
-	if(rdtscCurrentMeasure > _rdtscLastMeasure)
-		_rdtscLastMeasure = rdtscCurrentMeasure; // only travel forward in time
-
-	uint8 c = 0;
-	#if BOOST_OS_WINDOWS
-	c = _addcarry_u64(c, _rdtscAcc.low, diff.low, &_rdtscAcc.low);
-	_addcarry_u64(c, _rdtscAcc.high, diff.high, &_rdtscAcc.high);
-	#else
-	// requires casting because of long / long long nonesense
-	c = _addcarry_u64(c, _rdtscAcc.low, diff.low, (unsigned long long*)&_rdtscAcc.low);
-	_addcarry_u64(c, _rdtscAcc.high, diff.high, (unsigned long long*)&_rdtscAcc.high);
-	#endif
-
-	uint64 remainder;
-	uint64 elapsedTick = _udiv128(_rdtscAcc.high, _rdtscAcc.low, _rdtscFrequency, &remainder);
-
-	_rdtscAcc.low = remainder;
-	_rdtscAcc.high = 0;
-
-	// timer scaling
-	elapsedTick <<= 3ull; // *8
-	uint8 timerShiftFactor = ActiveSettings::GetTimerShiftFactor();
-	elapsedTick >>= timerShiftFactor;
-
-	// TAS: freeze while paused and follow the selected speed
-	elapsedTick = LatteTAS::FilterClock(elapsedTick);
-
-	_tickSummary += elapsedTick;
-
-	sTimerSpinlock.unlock();
-	return _tickSummary;
+	return LatteTAS::emulatedTicks.load();
 }

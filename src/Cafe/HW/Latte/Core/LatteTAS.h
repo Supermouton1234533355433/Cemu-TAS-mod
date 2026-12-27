@@ -9,10 +9,54 @@ namespace LatteTAS
 	inline std::atomic<int> pendingSteps{0};
 	inline std::atomic<unsigned long long> frameCount{0};
 	inline std::atomic<int> speedPercent{100};
-	// emulated clock ticks still allowed to pass while paused
-	inline std::atomic<unsigned long long> clockBudget{0};
 	// emulated core clock ticks in one 59.94 Hz frame
 	constexpr unsigned long long ticksPerFrame = 1243125000ull * 1001ull / 60000ull;
+
+	// the console's clock. It only moves when emulated code runs (or every game thread is waiting),
+	// never because time passes on the PC. It stops at each screen refresh until that has been sent
+	inline std::atomic<unsigned long long> emulatedTicks{0};
+	inline std::atomic<unsigned long long> nextRefresh{ticksPerFrame};
+
+	inline void AdvanceClock(unsigned long long ticks)
+	{
+		const unsigned long long t = emulatedTicks + ticks;
+		const unsigned long long limit = nextRefresh;
+		emulatedTicks = t < limit ? t : limit;
+	}
+
+	// when the last refresh was sent, on the PC's clock
+	inline std::atomic<long long> lastRefreshNs{0};
+	// counted for the once a second report in log.txt
+	inline std::atomic<unsigned> statRefreshes{0}, statFrames{0}, statAudioQueued{0}, statAudioSent{0};
+	inline std::atomic<int> statAudioPeak{0}; // loudest sample sent, 0 means silence
+
+	inline long long NowNs()
+	{
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	// used while every game thread waits. Skips ahead in fixed steps, but never faster than
+	// real time, so the graphics card keeps the same time to finish as the game expects
+	// returns false if the PC's clock has to catch up first
+	inline bool AdvanceIdle()
+	{
+		constexpr unsigned long long step = ticksPerFrame / 200;
+		const long long period = 16683333ll * 100 / speedPercent.load();
+		const long long elapsed = NowNs() - lastRefreshNs;
+		if (elapsed < period)
+		{
+			const unsigned long long allowed = nextRefresh - ticksPerFrame + ticksPerFrame * (unsigned long long)elapsed / (unsigned long long)period;
+			if (emulatedTicks + step > allowed)
+				return false;
+		}
+		AdvanceClock(step);
+		return true;
+	}
+
+	inline bool IsRefreshDue()
+	{
+		return emulatedTicks >= nextRefresh;
+	}
 
 	// file requests being processed. The game is held still meanwhile, so that
 	// loading takes the same number of frames however fast the PC reads
@@ -44,14 +88,12 @@ namespace LatteTAS
 	{
 		paused = false;
 		pendingSteps = 0;
-		clockBudget = 0;
 		frameCount = 0;
 	}
 
 	inline void TogglePause()
 	{
 		pendingSteps = 0;
-		clockBudget = 0;
 		paused = !paused;
 	}
 
@@ -73,43 +115,22 @@ namespace LatteTAS
 		speedPercent = speeds[i < 0 ? 0 : (i > 6 ? 6 : i)];
 	}
 
+	// true while the next refresh must not happen yet
+	inline bool IsHeld()
+	{
+		return IsLoading() || (paused && pendingSteps == 0);
+	}
+
 	// called once per vsync, returns false if this vsync must be held back
 	inline bool ConsumeVsync()
 	{
-		if (IsLoading())
-			return false;
 		if (paused)
 		{
 			int expected = 1;
 			if (!pendingSteps.compare_exchange_strong(expected, 0))
 				return false;
-			// let the game's clock run for exactly this one frame
-			clockBudget = ticksPerFrame;
 		}
 		frameCount++;
 		return true;
-	}
-
-	inline bool IsClockRunning()
-	{
-		return !paused || clockBudget > 0;
-	}
-
-	// takes the real time passed (in core clock ticks) and returns how much the game gets to see
-	// only call while holding the timer lock
-	inline unsigned long long FilterClock(unsigned long long elapsed)
-	{
-		static unsigned long long remainder = 0;
-		if (IsLoading())
-			return 0;
-		const unsigned long long scaled = elapsed * (unsigned long long)speedPercent.load() + remainder;
-		remainder = scaled % 100;
-		const unsigned long long ticks = scaled / 100;
-		if (!paused)
-			return ticks;
-		unsigned long long budget = clockBudget.load();
-		const unsigned long long granted = ticks < budget ? ticks : budget;
-		clockBudget.compare_exchange_strong(budget, budget - granted);
-		return granted;
 	}
 }

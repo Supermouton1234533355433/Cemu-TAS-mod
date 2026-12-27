@@ -1,3 +1,4 @@
+#include <thread>
 #include "Cafe/HW/Latte/Core/Latte.h"
 #include "Cafe/OS/libs/gx2/GX2_Event.h"
 #ifdef ENABLE_VULKAN
@@ -135,8 +136,7 @@ HRTick s_lastHostVsync = 0;
 // notify when host vsync event is triggered (on renderer canvas)
 void LatteTiming_NotifyHostVSync()
 {
-	if (!LatteTiming_IsUsingHostDrivenVSync())
-		return;
+	return; // TAS: refreshes come from the emulated clock only
 	auto nowTimePoint = HighResolutionTimer::now().getTick();
 	auto dif = nowTimePoint - s_lastHostVsync;
 	auto vsyncPeriod = LatteTime_CalculateTimeBetweenVSync();
@@ -165,8 +165,6 @@ void LatteTiming_HandleTimedVsync()
 	uint64 currentTimer = HighResolutionTimer::now().getTick();
 	if( currentTimer >= LatteGPUState.timer_nextVSync )
 	{
-		if(!LatteTiming_IsUsingHostDrivenVSync())
-			LatteTiming_signalVsync();
 		// even if vsync is delegated to the host device, we still use this virtual vsync timer to check finished states
 		LatteQuery_UpdateFinishedQueries();
 		LatteTextureReadback_UpdateFinishedTransfers(false);
@@ -180,4 +178,36 @@ void LatteTiming_HandleTimedVsync()
 		else	
 			LatteGPUState.timer_nextVSync += vsyncTime;
 	}
+}
+// TAS: called on the emulated CPU's thread between thread switches, so that each refresh
+// happens at the same point of the game's execution in every run
+void LatteTiming_TASUpdate()
+{
+	if (!LatteTAS::IsRefreshDue())
+		return;
+	if (LatteGPUState.gx2InitCalled)
+	{
+		// pause and file loading stop the whole emulated console here
+		while (LatteTAS::IsHeld())
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		// run at the selected speed
+		static auto s_target = std::chrono::steady_clock::now();
+		const auto period = std::chrono::nanoseconds(1001000000000ll / 60000 * 100 / LatteTAS::speedPercent.load());
+		const auto now = std::chrono::steady_clock::now();
+		if (now > s_target + period * 3)
+			s_target = now; // fell behind, do not rush to catch up
+		std::this_thread::sleep_until(s_target);
+		s_target += period;
+		LatteTAS::lastRefreshNs = LatteTAS::NowNs();
+		LatteTAS::statRefreshes++;
+		LatteTiming_signalVsync();
+		static long long s_lastReport = 0;
+		if (LatteTAS::NowNs() - s_lastReport >= 1000000000ll)
+		{
+			s_lastReport = LatteTAS::NowNs();
+			cemuLog_log(LogType::Force, "TAS: refreshes {} game frames {} audio queued {} audio sent {} loudest sample {}",
+				LatteTAS::statRefreshes.exchange(0), LatteTAS::statFrames.exchange(0), LatteTAS::statAudioQueued.exchange(0), LatteTAS::statAudioSent.exchange(0), LatteTAS::statAudioPeak.exchange(0));
+		}
+	}
+	LatteTAS::nextRefresh += LatteTAS::ticksPerFrame;
 }

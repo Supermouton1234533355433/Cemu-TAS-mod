@@ -1,3 +1,8 @@
+#include <thread>
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
+
+void LatteTiming_TASUpdate();
+
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
 #include "Cafe/OS/RPL/rpl.h"
@@ -1118,6 +1123,11 @@ namespace coreinit
 		else
 			executedCycles -= hCPU->skippedCycles;
 		thread->totalCycles += (uint64)executedCycles;
+		// TAS: the three cores share one PC thread here but run side by side on the console
+		static uint64 s_tasCycleRemainder = 0;
+		s_tasCycleRemainder += (uint64)executedCycles;
+		LatteTAS::AdvanceClock(s_tasCycleRemainder / 3);
+		s_tasCycleRemainder %= 3;
 		// store context and set current thread to null
 		__OSThreadStoreContext(hCPU, thread);
 		OSSetCurrentThread(OSGetCoreId(), nullptr);
@@ -1199,6 +1209,8 @@ namespace coreinit
 
 	void __OSCheckSystemEvents()
 	{
+		// TAS: screen refresh
+		LatteTiming_TASUpdate();
 		// AX update
 		snd_core::AXOut_update();
 		// alarm update
@@ -1231,6 +1243,12 @@ namespace coreinit
 			}
 			if (isMainCore)
 			{
+				// TAS: every game thread is waiting, so skip ahead in emulated time
+				if (g_coreRunQueueThreadCount[0].isZero() && g_coreRunQueueThreadCount[1].isZero() && g_coreRunQueueThreadCount[2].isZero())
+				{
+					if (!LatteTAS::AdvanceIdle())
+						std::this_thread::yield();
+				}
 				__OSCheckSystemEvents();
 				if(g_isMulticoreMode == false)
 					coreIndex = (coreIndex + 1) % 3;

@@ -184,7 +184,14 @@ namespace snd_core
 		if (tempAudioBlockCounter == AX_FRAMES_PER_GROUP)
 		{
 			if (g_tvAudio && !LatteTAS::paused)
-				g_tvAudio->FeedBlock(tempTVChannelData);
+			{
+				for (const sint16 sample : tempTVChannelData)
+				{
+					if (std::abs((int)sample) > LatteTAS::statAudioPeak)
+						LatteTAS::statAudioPeak = std::abs((int)sample);
+				}
+				LatteTAS::statAudioSent++, g_tvAudio->FeedBlock(tempTVChannelData);
+			}
 
 			tempAudioBlockCounter = 0;
 		}
@@ -484,35 +491,21 @@ namespace snd_core
 		constexpr static auto kWaitDurationFast = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::microseconds(2900));
 		constexpr static auto kWaitDurationMinimum = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::microseconds(1700));
 
-		// if we haven't buffered any blocks, we will wait less time than usual
-		bool additional_blocks_required = false;
-		{
-			const std::shared_lock lock(g_audioMutex, std::try_to_lock);
-			if (lock)
-				additional_blocks_required = (g_tvAudio && g_tvAudio->NeedAdditionalBlocks()) || (g_padAudio && g_padAudio->NeedAdditionalBlocks());
-		}
-
-		// TAS: one audio frame per 3ms of emulated time, so follow the selected speed
-		const auto wait_duration = (additional_blocks_required ? kWaitDurationFast : kWaitDuration) * 100 / LatteTAS::speedPercent.load();
+		// TAS: audio frames follow emulated time, never the state of the PC's audio device
+		const auto wait_duration = kWaitDuration;
+		const auto emulatedNow = []() {
+			return std::chrono::nanoseconds((long long)(LatteTAS::emulatedTicks.load() * 8 / 9945 * 1000)); // ticks at 1243.125 MHz
+		};
 
 		// s_ax_interval_timer increases by the wait period
 		// it can lag behind by multiple periods (up to kTimeout) if there is minor stutter in the CPU thread
 		// s_last_check is always set to the timestamp at the time of firing
 		// it's used to enforce the minimum wait delay (we want to avoid calling AX update in quick succession because other threads may need to do work first) 
 
-		static auto s_ax_interval_timer = now_cached() - kWaitDuration;
-		static auto s_last_check = now_cached();
+		static auto s_ax_interval_timer = emulatedNow() - kWaitDuration;
+		static auto s_last_check = emulatedNow();
 
-		const auto now = now_cached();
-
-		// TAS: silence the output while paused, and process no audio while the clock is frozen
-		if (LatteTAS::paused)
-			AXOut_updateDevicePlayState(false);
-		if (!LatteTAS::IsClockRunning())
-		{
-			s_ax_interval_timer = now;
-			return;
-		}
+		const auto now = emulatedNow();
 
 		const auto diff = (now - s_ax_interval_timer);
 
@@ -538,6 +531,7 @@ namespace snd_core
 				if (!LatteTAS::paused)
 					AXOut_updateDevicePlayState(true);
 				snd_core::AXIst_QueueFrame();
+				LatteTAS::statAudioQueued++;
 				numQueuedFramesSndGeneric++;
 			}
 		}
