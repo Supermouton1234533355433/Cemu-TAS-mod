@@ -381,6 +381,9 @@ void cemu_initForGame()
 		theTime = timegm(lt);
 #endif
 	}
+	// TAS: the console always starts on the same date and time (1 January 2020, 00:00)
+	theTime = 631152000;
+	ppcCyclesSince2000_UTC = theTime * (uint64)ESPRESSO_CORE_CLOCK;
 	ppcCyclesSince2000 = theTime * (uint64)ESPRESSO_CORE_CLOCK;
 	ppcCyclesSince2000TimerClock = ppcCyclesSince2000 / 20ULL;
 	PPCTimer_start();

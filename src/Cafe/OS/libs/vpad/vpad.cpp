@@ -1,3 +1,5 @@
+#include "config/ActiveSettings.h"
+#include <fstream>
 #include "Cafe/OS/libs/vpad/TASMovie.h"
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
@@ -119,6 +121,39 @@ void _tpRawToResolution(sint32 x, sint32 y, sint32* outX, sint32* outY, sint32 w
 	*outY = (sint32)(((double)y / 3694.0) * (double)height);
 }
 
+
+// Mario's X position address for each level, read from tas_positions.txt
+// each line: a level name and the hexadecimal address of X (Y follows 4 bytes later)
+static void LogTASPositions()
+{
+	static std::vector<std::string> names;
+	static std::vector<uint32> addresses;
+	static bool loaded = false;
+	if (!loaded)
+	{
+		loaded = true;
+		const fs::path path = ActiveSettings::GetUserDataPath("tas_positions.txt");
+		if (!fs::exists(path))
+			std::ofstream(path) << "1-1 408e6d4c\n1-2 40905c68\n1-tower 408eeb28\n";
+		std::ifstream file(path);
+		std::string name;
+		uint32 address;
+		while (file >> name >> std::hex >> address)
+		{
+			names.push_back(name);
+			addresses.push_back(address);
+		}
+	}
+	std::vector<std::pair<float, float>> positions;
+	for (const uint32 address : addresses)
+	{
+		if (memory_isAddressRangeAccessible(address, 8))
+			positions.emplace_back(memory_readFloat(address), memory_readFloat(address + 4));
+		else
+			positions.emplace_back(0.0f, 0.0f);
+	}
+	TASMovie::SetDebugPositions(names, positions);
+}
 
 namespace vpad
 {
@@ -287,9 +322,7 @@ namespace vpad
 			controller->VPADRead(*status, vpad::g_vpad.controller_data[channel].btn_repeat);
 			if (channel == 0)
 			{
-				// NSMBU (Mario) X and Y position, found with RAM search
-				if (memory_isAddressRangeAccessible(0x408e6d4c, 8))
-					TASMovie::SetDebugPosition(memory_readFloat(0x408e6d4c), memory_readFloat(0x408e6d50));
+				LogTASPositions();
 				TASMovie::Process(*status);
 			}
 			if (error)

@@ -53,6 +53,13 @@ namespace TASMovie
 	inline std::atomic<bool> tiltLeftKey{false};
 	inline std::atomic<bool> tiltRightKey{false};
 
+	// follows one recorded position to tell whether it currently belongs to a character
+	struct Track
+	{
+		float x{0}, y{0};
+		int smoothMoves{0};
+	};
+
 	struct State
 	{
 		std::mutex mutex;
@@ -64,12 +71,18 @@ namespace TASMovie
 		std::ofstream playLog;
 		std::ofstream recordLog;
 		// Mario's position at this input, for desync hunting
-		float marioX{0}, marioY{0};
+		// one position per level address listed in tas_positions.txt
+		std::vector<std::pair<float, float>> positions;
+		std::vector<std::string> levelNames;
+		std::vector<struct Track> tracks;
+		std::string checkedLevel;
 		// desync detector: positions from the recording, and this playback compared to them
-		std::vector<std::pair<float, float>> expected;
+		std::vector<std::vector<std::pair<float, float>>> expected;
 		std::string history;
 		std::ofstream desyncLog;
 		size_t checked{0}, desyncAt{0};
+		// inputs in a row where the position was wrong
+		size_t mismatches{0};
 		std::vector<Entry> entries;
 		size_t index{0};
 		uint32_t previousHold{0};
@@ -86,10 +99,30 @@ namespace TASMovie
 	};
 	inline State g_state;
 
-	// only real level positions are compared, menus leave junk at these addresses
-	inline bool IsPosition(float v)
+	// only real level positions are compared, other memory holds junk
+	inline bool IsPosition(float x, float y)
 	{
-		return std::isfinite(v) && std::fabs(v) < 1000000.0f;
+		return std::isfinite(x) && std::isfinite(y) && std::fabs(x) < 1000000.0f && std::fabs(y) < 1000000.0f && (x != 0 || y != 0);
+	}
+
+	// true once the recorded values have moved in small steps, until they jump
+	inline bool UpdateTrack(Track& t, float x, float y)
+	{
+		const bool valid = IsPosition(x, y);
+		const float step = valid ? std::fabs(x - t.x) + std::fabs(y - t.y) : 0.0f;
+		if (!valid || step > 30.0f)
+			t.smoothMoves = 0;
+		else if (step > 0.0001f && t.smoothMoves < 5)
+			t.smoothMoves++;
+		t.x = x;
+		t.y = y;
+		return t.smoothMoves >= 5;
+	}
+
+	inline void WritePositions(std::ostream& out, const std::vector<std::pair<float, float>>& list)
+	{
+		for (const auto& [x, y] : list)
+			out << ' ' << x << ' ' << y;
 	}
 
 	// the lock must be held
@@ -97,30 +130,54 @@ namespace TASMovie
 	{
 		std::ostringstream line;
 		line.imbue(std::locale::classic());
-		line << g_state.index << ' ' << recordedFrame << ' ' << frame << ' ' << g_state.marioX << ' ' << g_state.marioY;
+		line << g_state.index << ' ' << recordedFrame << ' ' << frame;
+		WritePositions(line, g_state.positions);
 		bool mismatch = false;
 		if (g_state.index <= g_state.expected.size())
 		{
-			const auto [x, y] = g_state.expected[g_state.index - 1];
-			line << ' ' << x << ' ' << y;
-			if (IsPosition(x) && IsPosition(y) && (x != 0 || y != 0))
+			const auto& recorded = g_state.expected[g_state.index - 1];
+			line << " |";
+			WritePositions(line, recorded);
+			if (g_state.tracks.size() < recorded.size())
+				g_state.tracks.resize(recorded.size());
+			bool compared = false;
+			for (size_t i = 0; i < recorded.size() && i < g_state.positions.size(); i++)
 			{
-				g_state.checked++;
-				mismatch = !(std::fabs(x - g_state.marioX) <= 0.01f && std::fabs(y - g_state.marioY) <= 0.01f);
+				const auto [x, y] = recorded[i];
+				if (!UpdateTrack(g_state.tracks[i], x, y))
+					continue;
+				compared = true;
+				if (i < g_state.levelNames.size())
+					g_state.checkedLevel = g_state.levelNames[i];
+				const auto [nowX, nowY] = g_state.positions[i];
+				// the position can be read just before or after the game updates it,
+				// so anything the recording had within 2 inputs counts as correct
+				bool found = false;
+				const size_t j = g_state.index - 1;
+				for (size_t k = j >= 2 ? j - 2 : 0; k <= j + 2 && k < g_state.expected.size(); k++)
+				{
+					if (i < g_state.expected[k].size() && std::fabs(g_state.expected[k][i].first - nowX) <= 0.01f && std::fabs(g_state.expected[k][i].second - nowY) <= 0.01f)
+						found = true;
+				}
+				if (!found)
+					mismatch = true;
 			}
+			if (compared)
+				g_state.checked++;
+			g_state.mismatches = mismatch ? g_state.mismatches + 1 : 0;
 		}
 		line << '\n';
 		if (g_state.desyncAt == 0)
 		{
 			g_state.history += line.str();
-			if (!mismatch)
+			if (g_state.mismatches < 5)
 				return;
 			// keep this run's log, later playbacks must not overwrite it
-			g_state.desyncAt = g_state.index;
+			g_state.desyncAt = g_state.index - 4; // where the run of wrong positions began
 			std::filesystem::path path = g_state.path;
 			path += ".desync-" + std::to_string((long long)std::time(nullptr)) + ".txt";
 			g_state.desyncLog = std::ofstream(path);
-			g_state.desyncLog << "# input recordedFrame frame x y recordedX recordedY\n" << g_state.history << std::flush;
+			g_state.desyncLog << "# input recordedFrame frame positions | recorded positions\n" << g_state.history << std::flush;
 			g_state.history.clear();
 		}
 		else
@@ -177,13 +234,23 @@ namespace TASMovie
 		g_state.history.clear();
 		g_state.desyncLog = std::ofstream();
 		g_state.checked = g_state.desyncAt = 0;
+		g_state.mismatches = 0;
 		g_state.expected.clear();
 		std::filesystem::path recordedPath = path;
 		recordedPath += ".reclog.txt";
 		std::ifstream recorded(recordedPath);
-		std::string index, recordedFrame, x, y;
-		while (recorded >> index >> recordedFrame >> x >> y)
-			g_state.expected.emplace_back(std::strtof(x.c_str(), nullptr), std::strtof(y.c_str(), nullptr));
+		std::string recordedLine;
+		while (std::getline(recorded, recordedLine))
+		{
+			std::istringstream s(recordedLine);
+			std::string index, recordedFrame, x, y;
+			s >> index >> recordedFrame;
+			auto& list = g_state.expected.emplace_back();
+			while (s >> x >> y)
+				list.emplace_back(std::strtof(x.c_str(), nullptr), std::strtof(y.c_str(), nullptr));
+		}
+		g_state.tracks.clear();
+		g_state.checkedLevel.clear();
 		std::filesystem::path logPath = path;
 		logPath += ".playlog.txt";
 		g_state.playLog = std::ofstream(logPath, std::ios::trunc);
@@ -298,11 +365,11 @@ namespace TASMovie
 		status.tpProcessed2 = status.tpData;
 	}
 
-	inline void SetDebugPosition(float x, float y)
+	inline void SetDebugPositions(const std::vector<std::string>& names, const std::vector<std::pair<float, float>>& positions)
 	{
 		std::scoped_lock lock(g_state.mutex);
-		g_state.marioX = x;
-		g_state.marioY = y;
+		g_state.levelNames = names;
+		g_state.positions = positions;
 	}
 
 	// called each time the game successfully reads the GamePad
@@ -336,12 +403,16 @@ namespace TASMovie
 			ForEachMotionValue(status, [](auto& field) { g_state.out << ' ' << (float)field; });
 			g_state.out << std::endl;
 			g_state.index++;
-			g_state.recordLog << g_state.index << ' ' << std::dec << frame << ' ' << g_state.marioX << ' ' << g_state.marioY << std::endl;
+			g_state.recordLog << g_state.index << ' ' << std::dec << frame;
+			WritePositions(g_state.recordLog, g_state.positions);
+			g_state.recordLog << std::endl;
 		}
 		else if (g_state.mode == Mode::Play)
 		{
 			const Entry& e = g_state.entries[g_state.index++];
-			g_state.playLog << g_state.index << ' ' << e.frame << ' ' << frame << ' ' << g_state.marioX << ' ' << g_state.marioY << std::endl;
+			g_state.playLog << g_state.index << ' ' << e.frame << ' ' << frame;
+			WritePositions(g_state.playLog, g_state.positions);
+			g_state.playLog << std::endl;
 			CheckDesync(e.frame, frame);
 			status.hold = e.hold;
 			status.trig = e.hold & ~g_state.previousHold;
@@ -375,7 +446,11 @@ namespace TASMovie
 				recordPath += ".reclog.txt";
 				g_state.recordLog = std::ofstream(recordPath, std::ios::trunc);
 				for (size_t i = 0; i < g_state.index && i < g_state.expected.size(); i++)
-					g_state.recordLog << i + 1 << ' ' << g_state.entries[i].frame << ' ' << g_state.expected[i].first << ' ' << g_state.expected[i].second << std::endl;
+					{
+					g_state.recordLog << i + 1 << ' ' << g_state.entries[i].frame;
+					WritePositions(g_state.recordLog, g_state.expected[i]);
+					g_state.recordLog << std::endl;
+				}
 				g_state.mode = Mode::Record;
 			}
 		}
@@ -389,7 +464,7 @@ namespace TASMovie
 		if (g_state.desyncAt)
 			check = "  DESYNC at input " + std::to_string(g_state.desyncAt);
 		else if (g_state.checked)
-			check = "  in sync (" + std::to_string(g_state.checked) + " checked)";
+			check = "  in sync (" + std::to_string(g_state.checked) + " checked, " + g_state.checkedLevel + ")";
 		else if (g_state.mode == Mode::Play && g_state.expected.empty())
 			check = "  no position log";
 		if (g_state.mode == Mode::Off)
