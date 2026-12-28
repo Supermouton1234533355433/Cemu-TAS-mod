@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <atomic>
 #include <cmath>
-#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <locale>
@@ -53,13 +53,6 @@ namespace TASMovie
 	inline std::atomic<bool> tiltLeftKey{false};
 	inline std::atomic<bool> tiltRightKey{false};
 
-	// follows one recorded position to tell whether it currently belongs to a character
-	struct Track
-	{
-		float x{0}, y{0};
-		int smoothMoves{0};
-	};
-
 	struct State
 	{
 		std::mutex mutex;
@@ -67,22 +60,15 @@ namespace TASMovie
 		bool recordAfterPlayback{false};
 		std::filesystem::path path;
 		std::ofstream out;
-		// written during playback: input, refresh when recorded, refresh now
-		std::ofstream playLog;
-		std::ofstream recordLog;
-		// Mario's position at this input, for desync hunting
-		// one position per level address listed in tas_positions.txt
-		std::vector<std::pair<float, float>> positions;
+		// desync detector: X speed, Y speed, X and Y position of every level in tas_positions.txt,
+		// as raw bits, so that they are compared with no tolerance at all
 		std::vector<std::string> levelNames;
-		std::vector<struct Track> tracks;
-		std::string checkedLevel;
-		// desync detector: positions from the recording, and this playback compared to them
-		std::vector<std::vector<std::pair<float, float>>> expected;
-		std::string history;
+		std::vector<uint32_t> values;
+		std::vector<std::vector<uint32_t>> expected;
+		std::ofstream exactLog; // written while recording
 		std::ofstream desyncLog;
-		size_t checked{0}, desyncAt{0};
-		// inputs in a row where the position was wrong
-		size_t mismatches{0};
+		size_t checked{0}, desyncAt{0}, badInputs{0};
+		std::string desyncWhat;
 		std::vector<Entry> entries;
 		size_t index{0};
 		uint32_t previousHold{0};
@@ -99,89 +85,67 @@ namespace TASMovie
 	};
 	inline State g_state;
 
-	// only real level positions are compared, other memory holds junk
-	inline bool IsPosition(float x, float y)
+	constexpr const char* kValueNames[4] = {"X speed", "Y speed", "X position", "Y position"};
+
+	inline std::filesystem::path WithSuffix(std::filesystem::path path, const std::string& suffix)
 	{
-		return std::isfinite(x) && std::isfinite(y) && std::fabs(x) < 1000000.0f && std::fabs(y) < 1000000.0f && (x != 0 || y != 0);
+		path += suffix;
+		return path;
 	}
 
-	// true once the recorded values have moved in small steps, until they jump
-	inline bool UpdateTrack(Track& t, float x, float y)
+	inline void WriteValues(std::ostream& out, size_t index, const std::vector<uint32_t>& values)
 	{
-		const bool valid = IsPosition(x, y);
-		const float step = valid ? std::fabs(x - t.x) + std::fabs(y - t.y) : 0.0f;
-		if (!valid || step > 30.0f)
-			t.smoothMoves = 0;
-		else if (step > 0.0001f && t.smoothMoves < 5)
-			t.smoothMoves++;
-		t.x = x;
-		t.y = y;
-		return t.smoothMoves >= 5;
+		out << std::dec << index << std::hex;
+		for (const uint32_t v : values)
+			out << ' ' << v;
+		out << std::dec << std::endl;
 	}
 
-	inline void WritePositions(std::ostream& out, const std::vector<std::pair<float, float>>& list)
+	inline float AsFloat(uint32_t bits)
 	{
-		for (const auto& [x, y] : list)
-			out << ' ' << x << ' ' << y;
+		float f;
+		std::memcpy(&f, &bits, sizeof(f));
+		return f;
 	}
 
 	// the lock must be held
-	inline void CheckDesync(unsigned long long recordedFrame, unsigned long long frame)
+	inline void CheckDesync()
 	{
-		std::ostringstream line;
-		line.imbue(std::locale::classic());
-		line << g_state.index << ' ' << recordedFrame << ' ' << frame;
-		WritePositions(line, g_state.positions);
-		bool mismatch = false;
-		if (g_state.index <= g_state.expected.size())
+		if (g_state.index > g_state.expected.size())
+			return;
+		const auto& recorded = g_state.expected[g_state.index - 1];
+		g_state.checked++;
+		bool bad = false;
+		for (size_t i = 0; i < recorded.size() && i < g_state.values.size(); i++)
 		{
-			const auto& recorded = g_state.expected[g_state.index - 1];
-			line << " |";
-			WritePositions(line, recorded);
-			if (g_state.tracks.size() < recorded.size())
-				g_state.tracks.resize(recorded.size());
-			bool compared = false;
-			for (size_t i = 0; i < recorded.size() && i < g_state.positions.size(); i++)
+			if (recorded[i] == g_state.values[i])
+				continue;
+			const std::string level = i / 4 < g_state.levelNames.size() ? g_state.levelNames[i / 4] : "?";
+			const std::string what = level + " " + kValueNames[i % 4];
+			if (!g_state.desyncAt)
 			{
-				const auto [x, y] = recorded[i];
-				if (!UpdateTrack(g_state.tracks[i], x, y))
-					continue;
-				compared = true;
-				if (i < g_state.levelNames.size())
-					g_state.checkedLevel = g_state.levelNames[i];
-				const auto [nowX, nowY] = g_state.positions[i];
-				// the position can be read just before or after the game updates it,
-				// so anything the recording had within 2 inputs counts as correct
-				bool found = false;
-				const size_t j = g_state.index - 1;
-				for (size_t k = j >= 2 ? j - 2 : 0; k <= j + 2 && k < g_state.expected.size(); k++)
-				{
-					if (i < g_state.expected[k].size() && std::fabs(g_state.expected[k][i].first - nowX) <= 0.01f && std::fabs(g_state.expected[k][i].second - nowY) <= 0.01f)
-						found = true;
-				}
-				if (!found)
-					mismatch = true;
+				g_state.desyncAt = g_state.index;
+				g_state.desyncWhat = what;
+				g_state.desyncLog = std::ofstream(WithSuffix(g_state.path, ".desync-" + std::to_string((long long)std::time(nullptr)) + ".txt"));
+				g_state.desyncLog << "# first 200 inputs with a difference: input, value, recorded, now (with raw bits)\n";
 			}
-			if (compared)
-				g_state.checked++;
-			g_state.mismatches = mismatch ? g_state.mismatches + 1 : 0;
+			if (g_state.badInputs < 200)
+				g_state.desyncLog << g_state.index << " | " << what << " | " << AsFloat(recorded[i]) << " (" << std::hex << recorded[i]
+					<< ") | " << std::dec << AsFloat(g_state.values[i]) << " (" << std::hex << g_state.values[i] << std::dec << ")" << std::endl;
+			bad = true;
 		}
-		line << '\n';
-		if (g_state.desyncAt == 0)
-		{
-			g_state.history += line.str();
-			if (g_state.mismatches < 5)
-				return;
-			// keep this run's log, later playbacks must not overwrite it
-			g_state.desyncAt = g_state.index - 4; // where the run of wrong positions began
-			std::filesystem::path path = g_state.path;
-			path += ".desync-" + std::to_string((long long)std::time(nullptr)) + ".txt";
-			g_state.desyncLog = std::ofstream(path);
-			g_state.desyncLog << "# input recordedFrame frame positions | recorded positions\n" << g_state.history << std::flush;
-			g_state.history.clear();
-		}
-		else
-			g_state.desyncLog << line.str() << std::flush;
+		if (bad)
+			g_state.badInputs++;
+	}
+
+	// ends recording or playback, so nothing read during shutdown ends up in the movie
+	inline void Stop()
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_state.mode = Mode::Off;
+		g_state.out.close();
+		g_state.exactLog.close();
+		g_state.desyncLog.close();
 	}
 
 	inline bool StartRecording(const std::filesystem::path& path)
@@ -191,9 +155,11 @@ namespace TASMovie
 		g_state.out.imbue(std::locale::classic());
 		g_state.out.precision(9);
 		g_state.out << "# Cemu TAS movie v1\n";
-		std::filesystem::path logPath = path;
-		logPath += ".reclog.txt";
-		g_state.recordLog = std::ofstream(logPath, std::ios::trunc);
+		g_state.exactLog = std::ofstream(WithSuffix(path, ".exact.txt"), std::ios::trunc);
+		g_state.path = path;
+		g_state.desyncLog = std::ofstream();
+		g_state.checked = g_state.desyncAt = g_state.badInputs = 0;
+		g_state.expected.clear();
 		g_state.mode = g_state.out ? Mode::Record : Mode::Off;
 		g_state.index = 0;
 		return g_state.mode == Mode::Record;
@@ -231,29 +197,22 @@ namespace TASMovie
 		if (g_state.entries.empty())
 			return false;
 		g_state.path = path;
-		g_state.history.clear();
 		g_state.desyncLog = std::ofstream();
-		g_state.checked = g_state.desyncAt = 0;
-		g_state.mismatches = 0;
+		g_state.checked = g_state.desyncAt = g_state.badInputs = 0;
 		g_state.expected.clear();
-		std::filesystem::path recordedPath = path;
-		recordedPath += ".reclog.txt";
-		std::ifstream recorded(recordedPath);
-		std::string recordedLine;
-		while (std::getline(recorded, recordedLine))
+		std::ifstream exact(WithSuffix(path, ".exact.txt"));
+		std::string exactLine;
+		while (std::getline(exact, exactLine))
 		{
-			std::istringstream s(recordedLine);
-			std::string index, recordedFrame, x, y;
-			s >> index >> recordedFrame;
+			std::istringstream s(exactLine);
+			size_t index;
+			if (!(s >> index))
+				continue;
 			auto& list = g_state.expected.emplace_back();
-			while (s >> x >> y)
-				list.emplace_back(std::strtof(x.c_str(), nullptr), std::strtof(y.c_str(), nullptr));
+			uint32_t v;
+			while (s >> std::hex >> v)
+				list.push_back(v);
 		}
-		g_state.tracks.clear();
-		g_state.checkedLevel.clear();
-		std::filesystem::path logPath = path;
-		logPath += ".playlog.txt";
-		g_state.playLog = std::ofstream(logPath, std::ios::trunc);
 		g_state.recordAfterPlayback = recordAfter;
 		g_state.index = 0;
 		g_state.previousHold = 0;
@@ -365,11 +324,11 @@ namespace TASMovie
 		status.tpProcessed2 = status.tpData;
 	}
 
-	inline void SetDebugPositions(const std::vector<std::string>& names, const std::vector<std::pair<float, float>>& positions)
+	inline void SetDebugValues(const std::vector<std::string>& names, const std::vector<uint32_t>& values)
 	{
 		std::scoped_lock lock(g_state.mutex);
 		g_state.levelNames = names;
-		g_state.positions = positions;
+		g_state.values = values;
 	}
 
 	// called each time the game successfully reads the GamePad
@@ -403,17 +362,12 @@ namespace TASMovie
 			ForEachMotionValue(status, [](auto& field) { g_state.out << ' ' << (float)field; });
 			g_state.out << std::endl;
 			g_state.index++;
-			g_state.recordLog << g_state.index << ' ' << std::dec << frame;
-			WritePositions(g_state.recordLog, g_state.positions);
-			g_state.recordLog << std::endl;
+			WriteValues(g_state.exactLog, g_state.index, g_state.values);
 		}
 		else if (g_state.mode == Mode::Play)
 		{
 			const Entry& e = g_state.entries[g_state.index++];
-			g_state.playLog << g_state.index << ' ' << e.frame << ' ' << frame;
-			WritePositions(g_state.playLog, g_state.positions);
-			g_state.playLog << std::endl;
-			CheckDesync(e.frame, frame);
+			CheckDesync();
 			status.hold = e.hold;
 			status.trig = e.hold & ~g_state.previousHold;
 			status.release = g_state.previousHold & ~e.hold;
@@ -441,16 +395,10 @@ namespace TASMovie
 				g_state.out.imbue(std::locale::classic());
 				g_state.out.precision(9);
 				g_state.out << '\n';
-				// carry the position log on, so the longer movie can be checked too
-				std::filesystem::path recordPath = g_state.path;
-				recordPath += ".reclog.txt";
-				g_state.recordLog = std::ofstream(recordPath, std::ios::trunc);
+				// carry the exact log on, so the longer movie can be checked too
+				g_state.exactLog = std::ofstream(WithSuffix(g_state.path, ".exact.txt"), std::ios::trunc);
 				for (size_t i = 0; i < g_state.index && i < g_state.expected.size(); i++)
-					{
-					g_state.recordLog << i + 1 << ' ' << g_state.entries[i].frame;
-					WritePositions(g_state.recordLog, g_state.expected[i]);
-					g_state.recordLog << std::endl;
-				}
+					WriteValues(g_state.exactLog, i + 1, g_state.expected[i]);
 				g_state.mode = Mode::Record;
 			}
 		}
@@ -462,11 +410,11 @@ namespace TASMovie
 		// the result stays on screen after the movie ends
 		std::string check;
 		if (g_state.desyncAt)
-			check = "  DESYNC at input " + std::to_string(g_state.desyncAt);
+			check = "  DESYNC at input " + std::to_string(g_state.desyncAt) + " (" + g_state.desyncWhat + ")";
 		else if (g_state.checked)
-			check = "  in sync (" + std::to_string(g_state.checked) + " checked, " + g_state.checkedLevel + ")";
+			check = "  exact match (" + std::to_string(g_state.checked) + " inputs)";
 		else if (g_state.mode == Mode::Play && g_state.expected.empty())
-			check = "  no position log";
+			check = "  no exact log";
 		if (g_state.mode == Mode::Off)
 			return check;
 		if (g_state.mode == Mode::Record)

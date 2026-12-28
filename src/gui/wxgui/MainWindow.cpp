@@ -460,7 +460,8 @@ void MainWindow::OnClose(wxCloseEvent& event)
 
 	event.Skip();
 
-	// TAS: never shut down with the game still paused
+	// TAS: finish the movie before unpausing, then never shut down with the game still paused
+	TASMovie::Stop();
 	LatteTAS::Reset();
     CafeSystem::Shutdown();
 	DestroyCanvas();

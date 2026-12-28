@@ -144,15 +144,15 @@ static void LogTASPositions()
 			addresses.push_back(address);
 		}
 	}
-	std::vector<std::pair<float, float>> positions;
+	// per level: X speed, Y speed, X position, Y position. The speeds sit just before and after the position
+	std::vector<uint32> values;
 	for (const uint32 address : addresses)
 	{
-		if (memory_isAddressRangeAccessible(address, 8))
-			positions.emplace_back(memory_readFloat(address), memory_readFloat(address + 4));
-		else
-			positions.emplace_back(0.0f, 0.0f);
+		const bool ok = memory_isAddressRangeAccessible(address - 0x14, 0x28);
+		for (const uint32 valueAddress : {address - 0x14, address + 0x10, address, address + 4})
+			values.push_back(ok ? memory_readU32(valueAddress) : 0);
 	}
-	TASMovie::SetDebugPositions(names, positions);
+	TASMovie::SetDebugValues(names, values);
 }
 
 namespace vpad
