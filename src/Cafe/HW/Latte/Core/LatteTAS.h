@@ -118,7 +118,7 @@ namespace LatteTAS
 	// true while the next refresh must not happen yet
 	inline bool IsHeld()
 	{
-		return IsLoading() || (paused && pendingSteps == 0);
+		return paused && pendingSteps == 0;
 	}
 
 	// called once per vsync, returns false if this vsync must be held back

@@ -6,6 +6,11 @@
 #include "coreinit_IPC.h"
 #include "util/helpers/fspinlock.h"
 
+namespace iosu::kernel
+{
+	void TASDeliverFileReplies();
+}
+
 namespace coreinit
 {
 	static constexpr inline size_t IPC_NUM_RESOURCE_BUFFERS = 0x30;
@@ -370,6 +375,10 @@ namespace coreinit
 		std::unique_lock lock(s_ipcKernelLock);
 		// stop delivering replies to coreinit, but keep updating the handle list
 		s_ipcShutdown.store(true);
+		// TAS: hand over file replies still being held, the emulated CPU has stopped
+		lock.unlock();
+		::iosu::kernel::TASDeliverFileReplies();
+		lock.lock();
 		// wait for Open/Close replies and any coreinit reply delivery already in progress
 		// other requests may need Close to cancel them
 		while (s_pendingOpenClose != 0 || s_activeReplyDeliveries != 0)

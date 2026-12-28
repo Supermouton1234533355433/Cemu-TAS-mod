@@ -20,6 +20,11 @@ namespace iosu
 		CafeStaticVar<iosu::kernel::IOSMessage, 352> _m_sFSAIoMsgQueueMsgBuffer{s_fsaStaticData};
 		std::thread sFSAIoThread;
 
+		uint32 TASGetFSAQueue()
+		{
+			return (uint32)sFSAIoMsgQueue;
+		}
+
 		struct FSAClient // IOSU's counterpart to the coreinit FSClient struct
 		{
 			std::string workingDirectory;

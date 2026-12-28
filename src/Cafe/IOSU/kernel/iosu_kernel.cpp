@@ -5,6 +5,16 @@
 #include "util/highresolutiontimer/HighResolutionTimer.h"
 #include "Common/CafeStaticVar.h"
 
+namespace coreinit
+{
+	bool OSIsSchedulerActive();
+}
+
+namespace iosu::fsa
+{
+	uint32 TASGetFSAQueue();
+}
+
 namespace iosu
 {
 	namespace kernel
@@ -547,6 +557,17 @@ namespace iosu
 			return IOS_ERROR_OK;
 		}
 
+		// TAS: replies to file requests are held back and handed to the game by the emulated CPU's own
+		// thread, at its next thread switch, however long the PC takes to read the file
+		struct TASHeldReply
+		{
+			IOSDispatchableCommand* cmd;
+			bool ready;
+			uint32 result;
+		};
+		std::mutex s_tasMutex;
+		std::vector<TASHeldReply> s_tasHeld; // in the order the game asked
+
 		IOS_ERROR _IPCDispatchToResourceManager(IOSDevHandle devHandle, IOSDispatchableCommand* dispatchCmd)
 		{
 			std::unique_lock _lock(sInternalMutex);
@@ -575,6 +596,11 @@ namespace iosu
 			}
 			_lock.unlock();
 			MEMPTR<IOSDispatchableCommand> msgVal{ dispatchCmd };
+			if ((uint32)msgQueueId == iosu::fsa::TASGetFSAQueue() && coreinit::OSIsSchedulerActive())
+			{
+				std::scoped_lock tasLock(s_tasMutex);
+				s_tasHeld.push_back({dispatchCmd, false, 0});
+			}
 			IOS_ERROR r = IOS_SendMessage(msgQueueId, msgVal.GetMPTR(), 1);
 			if(r != IOS_ERROR_OK)
 				cemuLog_log(LogType::Force, "_IPCDispatchToResourceManager(): SendMessage returned {}", (sint32)r);
@@ -585,6 +611,18 @@ namespace iosu
 
 		void _IPCReplyAndRelease(IOSDispatchableCommand* dispatchCmd, uint32 result)
 		{
+			{
+				std::scoped_lock tasLock(s_tasMutex);
+				for (auto& held : s_tasHeld)
+				{
+					if (held.cmd == dispatchCmd && !held.ready)
+					{
+						held.ready = true;
+						held.result = result;
+						return; // delivered later by TASDeliverFileReplies
+					}
+				}
+			}
 			cemu_assert(dispatchCmd->ppcCoreIndex < 3);
 			std::unique_lock _l(sMtxReply[(uint32)dispatchCmd->ppcCoreIndex]);
 			cemu_assert(dispatchCmd >= sIPCDispatchableCommandPool.GetPtr() && dispatchCmd < sIPCDispatchableCommandPool.GetPtr() + sIPCDispatchableCommandPool.GetCount());	
@@ -594,6 +632,26 @@ namespace iosu
 			responseArray[0] = dispatchCmd->originalBody;
 			coreinit::IPCDriver_NotifyResponses(dispatchCmd->ppcCoreIndex, responseArray, 1);
 			_IPCReleaseDispatchableCommand(dispatchCmd);
+		}
+
+		// waits for every outstanding file request, then delivers the replies
+		void TASDeliverFileReplies()
+		{
+			std::vector<TASHeldReply> ready;
+			while (true)
+			{
+				{
+					std::scoped_lock tasLock(s_tasMutex);
+					if (std::all_of(s_tasHeld.begin(), s_tasHeld.end(), [](const TASHeldReply& h) { return h.ready; }))
+					{
+						ready.swap(s_tasHeld);
+						break;
+					}
+				}
+				std::this_thread::sleep_for(std::chrono::microseconds(100));
+			}
+			for (const auto& held : ready)
+				_IPCReplyAndRelease(held.cmd, held.result);
 		}
 
 		IOS_ERROR _IPCHandlerIn_IOS_Open(IOSDispatchableCommand* dispatchCmd)

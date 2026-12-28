@@ -3,6 +3,11 @@
 
 void LatteTiming_TASUpdate();
 
+namespace iosu::kernel
+{
+	void TASDeliverFileReplies();
+}
+
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
 #include "Cafe/OS/RPL/rpl.h"
@@ -1230,6 +1235,8 @@ namespace coreinit
 		__OSUnlockScheduler();
 		while (true)
 		{
+			// TAS: file replies arrive here, between threads
+			::iosu::kernel::TASDeliverFileReplies();
 			if (!g_coreRunQueueThreadCount[coreIndex].isZero()) // avoid hammering the lock on the main core if there is no runable thread
 			{
 				__OSLockScheduler();
