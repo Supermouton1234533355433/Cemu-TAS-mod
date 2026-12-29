@@ -18,6 +18,7 @@
 #include "wxgui.h"
 #include "RamWatchWindow.h"
 #include "TASInputWindow.h"
+#include "TASEditorWindow.h"
 #include "Cafe/OS/libs/vpad/TASMovie.h"
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "wxCemuConfig.h"
@@ -2305,6 +2306,8 @@ void MainWindow::RecreateMenu()
 	addMovieItem("Record TAS movie...", true, false);
 	addMovieItem("Play TAS movie...", false, false);
 	addMovieItem("Play TAS movie, then keep recording...", false, true);
+	auto* tasEditorItem = toolsMenu->Append(wxID_ANY, "TAS editor");
+	Bind(wxEVT_MENU, [this](wxCommandEvent&) { (new TASEditorWindow(this))->Show(); }, tasEditorItem->GetId());
 	auto* tasInputItem = toolsMenu->Append(wxID_ANY, "TASInput");
 	Bind(wxEVT_MENU, [this](wxCommandEvent&) { (new TASInputWindow(this))->Show(); }, tasInputItem->GetId());
 	auto* ramWatchItem = toolsMenu->Append(wxID_ANY, "RAM &watch");

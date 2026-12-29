@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <atomic>
 #include <cmath>
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 #include <fstream>
@@ -70,6 +71,7 @@ namespace TASMovie
 		size_t checked{0}, desyncAt{0}, badInputs{0};
 		std::string desyncWhat;
 		std::vector<Entry> entries;
+		size_t pauseAt{0}; // editor: pause once this many inputs have been used
 		size_t index{0};
 		uint32_t previousHold{0};
 		long long drift{0};
@@ -82,6 +84,11 @@ namespace TASMovie
 		// tilt in degrees: what is wanted, and what the game saw last
 		float roll{kRestRoll}, pitch{0}, lastRoll{0}, lastPitch{0};
 		float lastAcc[3]{0.0f, -1.0f, 0.0f};
+		struct Tilt
+		{
+			bool manual;
+			float roll, pitch, lastRoll, lastPitch, lastAcc[3];
+		};
 	};
 	inline State g_state;
 
@@ -214,6 +221,7 @@ namespace TASMovie
 				list.push_back(v);
 		}
 		g_state.recordAfterPlayback = recordAfter;
+		g_state.pauseAt = 0;
 		g_state.index = 0;
 		g_state.previousHold = 0;
 		g_state.mode = Mode::Play;
@@ -383,6 +391,12 @@ namespace TASMovie
 			}
 			g_state.previousHold = e.hold;
 			g_state.drift = (long long)frame - (long long)e.frame;
+			if (g_state.pauseAt && g_state.index == g_state.pauseAt)
+			{
+				g_state.pauseAt = 0;
+				LatteTAS::pendingSteps = 0;
+				LatteTAS::paused = true;
+			}
 			if (g_state.index < g_state.entries.size())
 				return;
 			// end of movie: pause, and optionally carry on recording
@@ -402,6 +416,157 @@ namespace TASMovie
 				g_state.mode = Mode::Record;
 			}
 		}
+	}
+
+	// ---- piano roll editor ----
+	// the motion fields of a GamePad status, for building tilt values outside the game
+	struct MotionStatus
+	{
+		struct Vec { float x, y, z; };
+		Vec acc; float accMagnitude, accAcceleration; Vec gyroChange, gyroOrientation;
+		struct { Vec x, y, z; } dir;
+	};
+
+	inline size_t EntryCount()
+	{
+		std::scoped_lock lock(g_state.mutex);
+		return g_state.entries.size();
+	}
+
+	inline bool GetEntry(size_t row, Entry& out)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		if (row >= g_state.entries.size())
+			return false;
+		out = g_state.entries[row];
+		return true;
+	}
+
+	inline size_t UsedCount()
+	{
+		std::scoped_lock lock(g_state.mutex);
+		return g_state.index;
+	}
+
+	// the lock must be held. The game will differ from the recording after this row
+	inline void ForgetExpected(size_t row)
+	{
+		if (g_state.expected.size() > row + 1)
+			g_state.expected.resize(row + 1);
+	}
+
+	template<typename TFunc>
+	void EditEntries(const std::vector<size_t>& rows, TFunc&& change)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		for (const size_t row : rows)
+		{
+			if (row >= g_state.entries.size())
+				continue;
+			change(g_state.entries[row]);
+			ForgetExpected(row);
+		}
+	}
+
+	// sets roll and pitch (degrees) for the rows, with no rotation speed
+	inline void SetTilt(const std::vector<size_t>& rows, float roll, float pitch)
+	{
+		MotionStatus m{};
+		{
+			std::scoped_lock lock(g_state.mutex);
+			const State::Tilt before{g_state.manual, g_state.roll, g_state.pitch, g_state.lastRoll, g_state.lastPitch,
+				{g_state.lastAcc[0], g_state.lastAcc[1], g_state.lastAcc[2]}};
+			g_state.manual = true;
+			g_state.roll = g_state.lastRoll = roll;
+			g_state.pitch = g_state.lastPitch = pitch;
+			ApplyMotion(m);
+			g_state.manual = before.manual;
+			g_state.roll = before.roll;
+			g_state.pitch = before.pitch;
+			g_state.lastRoll = before.lastRoll;
+			g_state.lastPitch = before.lastPitch;
+			std::copy(before.lastAcc, before.lastAcc + 3, g_state.lastAcc);
+		}
+		EditEntries(rows, [&](Entry& e) {
+			int i = 0;
+			ForEachMotionValue(m, [&](float& v) { e.motion[i++] = v; });
+			e.hasMotion = true;
+		});
+	}
+
+	// adds copies of the row at 'at' in front of it, or after the last row
+	inline void InsertEntries(size_t at, size_t count)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		if (g_state.entries.empty())
+			return;
+		const bool ended = g_state.index == g_state.entries.size();
+		at = std::min(at, g_state.entries.size());
+		const Entry copy = g_state.entries[std::min(at, g_state.entries.size() - 1)];
+		g_state.entries.insert(g_state.entries.begin() + at, count, copy);
+		ForgetExpected(at);
+		if (at < g_state.index)
+			g_state.index += count; // keep playing from the same input
+		// rows added after the movie finished: carry on playing, if the game is still paused there
+		if (ended && at >= g_state.index && g_state.mode == Mode::Off && LatteTAS::paused)
+			g_state.mode = Mode::Play;
+	}
+
+	// rows must be in increasing order
+	inline void DeleteEntries(const std::vector<size_t>& rows)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		for (auto it = rows.rbegin(); it != rows.rend(); ++it)
+		{
+			if (*it >= g_state.entries.size() || g_state.entries.size() == 1)
+				continue;
+			g_state.entries.erase(g_state.entries.begin() + *it);
+			ForgetExpected(*it);
+			if (*it < g_state.index)
+				g_state.index--;
+		}
+		if (g_state.mode == Mode::Play && g_state.index >= g_state.entries.size())
+		{
+			g_state.mode = Mode::Off;
+			LatteTAS::pendingSteps = 0;
+			LatteTAS::paused = true;
+		}
+	}
+
+	// plays until the given row is the next to be used, then pauses
+	inline bool PlayUntil(size_t row)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		if (g_state.mode != Mode::Play || row <= g_state.index || row >= g_state.entries.size())
+			return false;
+		g_state.pauseAt = row;
+		LatteTAS::paused = false;
+		return true;
+	}
+
+	inline bool SaveMovie(const std::filesystem::path& path)
+	{
+		std::scoped_lock lock(g_state.mutex);
+		std::ofstream out(path, std::ios::trunc);
+		out.imbue(std::locale::classic());
+		out.precision(9);
+		out << "# Cemu TAS movie v1\n";
+		for (const Entry& e : g_state.entries)
+		{
+			out << std::dec << e.frame << ' ' << std::hex << e.hold << ' ' << e.lx << ' ' << e.ly << ' ' << e.rx << ' ' << e.ry
+				<< ' ' << e.touch << ' ' << e.tx << ' ' << e.ty << ' ' << e.validity;
+			if (e.hasMotion)
+			{
+				for (const float v : e.motion)
+					out << ' ' << v;
+			}
+			out << '\n';
+		}
+		// the exact log stays valid up to the first edited row
+		std::ofstream exact(WithSuffix(path, ".exact.txt"), std::ios::trunc);
+		for (size_t i = 0; i < g_state.expected.size(); i++)
+			WriteValues(exact, i + 1, g_state.expected[i]);
+		return (bool)out;
 	}
 
 	inline std::string StatusText()
