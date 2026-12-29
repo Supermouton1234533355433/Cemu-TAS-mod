@@ -71,6 +71,9 @@ add_library(CemuUtil
 
 if(WIN32)
 	target_sources(CemuUtil PRIVATE Fiber/FiberWin.cpp)
+	# TAS savestates: fibers run on stacks that we own
+	find_package(boost_context REQUIRED CONFIG)
+	target_link_libraries(CemuUtil PRIVATE Boost::context)
 	target_sources(CemuUtil PRIVATE MemMapper/MemMapperWin.cpp)
 	target_sources(CemuUtil PRIVATE SystemInfo/SystemInfoWin.cpp)
 elseif(UNIX)
