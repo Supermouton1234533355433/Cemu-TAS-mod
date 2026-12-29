@@ -1,3 +1,7 @@
+#include "Cafe/HW/MMU/MMU.h"
+
+bool TCLTASIsRingEmpty();
+
 #include <thread>
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 
@@ -1661,5 +1665,138 @@ namespace coreinit
 			__currentCoreThread[i] = nullptr;
 		__OSInitDefaultThreads();
 		__OSInitTerminatorThreads();
+	}
+}
+
+// TAS savestates (experiment, stage 2). One slot, kept in memory, same session only.
+// Runs on the idle fiber while the console is paused at a screen refresh, so no game thread is running
+namespace coreinit
+{
+	struct TASThreadState
+	{
+		OSHostThread* host;
+		void* context;
+		std::vector<uint8> stack;
+		std::vector<uint8> cpu;
+		uint32 selectedCore;
+	};
+
+	struct TASState
+	{
+		bool valid{false};
+		std::vector<std::pair<OSThread_t*, TASThreadState>> threads;
+		std::vector<std::vector<uint8>> memory;
+		std::vector<OSThread_t*> activeThreads;
+		sint32 runQueueCount[3];
+		unsigned long long ticks, nextRefresh, frame;
+	};
+
+	static TASState s_tasState;
+
+	static void TASSave()
+	{
+		s_tasState.valid = false;
+		s_tasState.threads.clear();
+		for (auto& [thread, host] : s_threadToFiber)
+		{
+			TASThreadState t;
+			t.host = host;
+			host->m_fiber.SaveStack(t.stack, t.context);
+			t.cpu.assign((const uint8*)&host->ppcInstance, (const uint8*)&host->ppcInstance + sizeof(PPCInterpreter_t));
+			t.selectedCore = host->selectedCore;
+			s_tasState.threads.emplace_back(thread, std::move(t));
+		}
+		size_t index = 0;
+		for (const auto& range : memory_getMMURanges())
+		{
+			if (!range->isMapped())
+				continue;
+			if (s_tasState.memory.size() <= index)
+				s_tasState.memory.emplace_back();
+			const uint8* p = range->getPtr();
+			s_tasState.memory[index++].assign(p, p + range->getSize());
+		}
+		s_tasState.memory.resize(index);
+		s_tasState.activeThreads = s_activeThreads;
+		for (int i = 0; i < 3; i++)
+			s_tasState.runQueueCount[i] = (sint32)g_coreRunQueueThreadCount[i].get();
+		s_tasState.ticks = LatteTAS::emulatedTicks;
+		s_tasState.nextRefresh = LatteTAS::nextRefresh;
+		s_tasState.frame = LatteTAS::frameCount;
+		s_tasState.valid = true;
+		cemuLog_log(LogType::Force, "TAS state: saved frame {} with {} threads", s_tasState.frame, s_tasState.threads.size());
+	}
+
+	static void TASLoad()
+	{
+		if (!s_tasState.valid)
+		{
+			cemuLog_log(LogType::Force, "TAS state: nothing saved yet");
+			return;
+		}
+		// the same threads and memory areas must still exist
+		bool same = s_tasState.threads.size() == s_threadToFiber.size();
+		for (auto& [thread, t] : s_tasState.threads)
+		{
+			auto it = s_threadToFiber.find(thread);
+			same = same && it != s_threadToFiber.end() && it->second == t.host;
+		}
+		size_t index = 0;
+		for (const auto& range : memory_getMMURanges())
+		{
+			if (!range->isMapped())
+				continue;
+			same = same && index < s_tasState.memory.size() && s_tasState.memory[index].size() == range->getSize();
+			index++;
+		}
+		if (!same || index != s_tasState.memory.size())
+		{
+			cemuLog_log(LogType::Force, "TAS state: not loaded, game threads or memory areas changed since saving");
+			return;
+		}
+		index = 0;
+		for (const auto& range : memory_getMMURanges())
+		{
+			if (!range->isMapped())
+				continue;
+			memcpy(range->getPtr(), s_tasState.memory[index].data(), s_tasState.memory[index].size());
+			index++;
+		}
+		for (auto& [thread, t] : s_tasState.threads)
+		{
+			t.host->m_fiber.LoadStack(t.stack, t.context);
+			memcpy(&t.host->ppcInstance, t.cpu.data(), t.cpu.size());
+			t.host->selectedCore = t.selectedCore;
+		}
+		s_activeThreads = s_tasState.activeThreads;
+		for (int i = 0; i < 3; i++)
+			g_coreRunQueueThreadCount[i].set(s_tasState.runQueueCount[i]);
+		LatteTAS::emulatedTicks = s_tasState.ticks;
+		LatteTAS::nextRefresh = s_tasState.nextRefresh;
+		LatteTAS::frameCount = s_tasState.frame;
+		cemuLog_log(LogType::Force, "TAS state: loaded frame {}", s_tasState.frame);
+	}
+
+	void TASHandleStateRequest()
+	{
+		const int request = LatteTAS::stateRequest.exchange(0);
+		if (g_isMulticoreMode)
+		{
+			cemuLog_log(LogType::Force, "TAS state: only works with the single-core CPU mode");
+			return;
+		}
+		// let the GPU finish what it was given
+		for (int i = 0; i < 500 && !TCLTASIsRingEmpty(); i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		if (!TCLTASIsRingEmpty())
+		{
+			cemuLog_log(LogType::Force, "TAS state: the GPU did not finish, try again a frame later");
+			return;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		if (request == 1)
+			TASSave();
+		else
+			TASLoad();
 	}
 }

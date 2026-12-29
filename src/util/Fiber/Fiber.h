@@ -13,6 +13,11 @@ public:
 	static Fiber* PrepareCurrentThread(void* privateData = nullptr);
 	static void Switch(Fiber& targetFiber);
 	static void* GetFiberPrivateData();
+
+	// savestates (Windows build). Only for fibers which are not currently running
+	static Fiber* Current();
+	void SaveStack(std::vector<uint8>& stack, void*& context) const;
+	void LoadStack(const std::vector<uint8>& stack, void* context);
 private:
 	Fiber(void* privateData); // fiber from current thread
 

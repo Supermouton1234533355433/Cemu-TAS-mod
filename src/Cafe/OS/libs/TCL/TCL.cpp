@@ -205,3 +205,9 @@ namespace TCL
 		return &s_COStclModule;
 	}
 }
+
+// TAS savestates: true once the GPU has taken every command
+bool TCLTASIsRingEmpty()
+{
+	return TCL::tclRingBufferA_readIndex.load() == TCL::tclRingBufferA_writeIndex.load();
+}

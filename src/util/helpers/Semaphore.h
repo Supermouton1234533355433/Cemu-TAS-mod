@@ -72,6 +72,21 @@ public:
 			m_condition.notify_all();
 	}
 
+	// for savestates
+	auto get()
+	{
+		std::lock_guard lock(m_mutex);
+		return m_count;
+	}
+
+	template<typename T>
+	void set(T count)
+	{
+		std::lock_guard lock(m_mutex);
+		m_count = count;
+		m_condition.notify_all();
+	}
+
 	// decrement only if non-zero
 	// otherwise wait
 	void decrementWithWait()

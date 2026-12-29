@@ -181,6 +181,11 @@ void LatteTiming_HandleTimedVsync()
 }
 // TAS: called on the emulated CPU's thread between thread switches, so that each refresh
 // happens at the same point of the game's execution in every run
+namespace coreinit
+{
+	void TASHandleStateRequest();
+}
+
 void LatteTiming_TASUpdate()
 {
 	if (!LatteTAS::IsRefreshDue())
@@ -188,8 +193,13 @@ void LatteTiming_TASUpdate()
 	if (LatteGPUState.gx2InitCalled)
 	{
 		// pause and file loading stop the whole emulated console here
-		while (LatteTAS::IsHeld())
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		while (LatteTAS::IsHeld() || LatteTAS::stateRequest != 0)
+		{
+			if (LatteTAS::stateRequest != 0)
+				coreinit::TASHandleStateRequest();
+			else
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
 		// run at the selected speed
 		static auto s_target = std::chrono::steady_clock::now();
 		const auto period = std::chrono::nanoseconds(1001000000000ll / 60000 * 100 / LatteTAS::speedPercent.load());

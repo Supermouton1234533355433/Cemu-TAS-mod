@@ -507,6 +507,17 @@ static bool HandleTASKey(wxKeyEvent& event)
 	if (HandleTiltKey(event, true))
 		return true;
 
+	if (key == WXK_F1 || key == WXK_F4)
+	{
+		if (!event.IsAutoRepeat())
+		{
+			LatteTAS::pendingSteps = 0;
+			LatteTAS::paused = true;
+			LatteTAS::stateRequest = key == WXK_F1 ? 1 : 2;
+		}
+		return true;
+	}
+
 	if (key == WXK_SPACE)
 	{
 		if (!event.IsAutoRepeat())

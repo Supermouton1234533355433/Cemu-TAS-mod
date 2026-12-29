@@ -72,3 +72,22 @@ void* Fiber::GetFiberPrivateData()
 {
 	return sCurrentFiber->m_privateData;
 }
+
+Fiber* Fiber::Current()
+{
+	return sCurrentFiber;
+}
+
+void Fiber::SaveStack(std::vector<uint8>& stack, void*& context) const
+{
+	// a suspended fiber only uses the part above its saved context
+	const uint8* top = (const uint8*)m_stackPtr + kGuardSize + kStackSize;
+	context = m_implData;
+	stack.assign((const uint8*)m_implData, top);
+}
+
+void Fiber::LoadStack(const std::vector<uint8>& stack, void* context)
+{
+	m_implData = context;
+	memcpy(context, stack.data(), stack.size());
+}
