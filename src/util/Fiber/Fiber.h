@@ -19,4 +19,8 @@ private:
 	void* m_implData{nullptr};
 	void* m_privateData;
 	void* m_stackPtr{ nullptr };
+	// Windows build: needed to start the fiber the first time it is switched to
+	void(*m_entryPoint)(void*){nullptr};
+	void* m_userParam{nullptr};
+	friend struct FiberStart;
 };

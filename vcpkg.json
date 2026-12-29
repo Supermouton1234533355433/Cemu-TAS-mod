@@ -18,6 +18,7 @@
     },
     "boost-tokenizer",
     "boost-container",
+    "boost-context",
     "boost-program-options",
     "boost-nowide",
     "boost-algorithm",
