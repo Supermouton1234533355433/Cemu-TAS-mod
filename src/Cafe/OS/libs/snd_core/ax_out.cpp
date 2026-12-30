@@ -400,6 +400,9 @@ namespace snd_core
 	/* AX output */
 
 	uint32 numQueuedFramesSndGeneric = 0;
+	// when audio last ran in emulated time, part of a savestate
+	static bool s_tasAxStarted = false;
+	static std::chrono::nanoseconds s_ax_interval_timer{}, s_last_check{};
 
 	void AXOut_init()
 	{
@@ -502,8 +505,12 @@ namespace snd_core
 		// s_last_check is always set to the timestamp at the time of firing
 		// it's used to enforce the minimum wait delay (we want to avoid calling AX update in quick succession because other threads may need to do work first) 
 
-		static auto s_ax_interval_timer = emulatedNow() - kWaitDuration;
-		static auto s_last_check = emulatedNow();
+		if (!s_tasAxStarted)
+		{
+			s_tasAxStarted = true;
+			s_ax_interval_timer = emulatedNow() - kWaitDuration;
+			s_last_check = emulatedNow();
+		}
 
 		const auto now = emulatedNow();
 		// the clock goes backwards when a savestate is loaded
@@ -545,17 +552,22 @@ namespace snd_core
 
 	// savestates: audio only continues while these two counters agree with the game's audio thread
 	static uint32 s_tasProcessedFrames, s_tasQueuedFrames;
+	static std::chrono::nanoseconds s_tasIntervalTimer, s_tasLastCheck;
 
 	void TASSaveAudioCounters()
 	{
 		s_tasProcessedFrames = numProcessedFrames;
 		s_tasQueuedFrames = numQueuedFramesSndGeneric;
+		s_tasIntervalTimer = s_ax_interval_timer;
+		s_tasLastCheck = s_last_check;
 	}
 
 	void TASLoadAudioCounters()
 	{
 		numProcessedFrames = s_tasProcessedFrames;
 		numQueuedFramesSndGeneric = s_tasQueuedFrames;
+		s_ax_interval_timer = s_tasIntervalTimer;
+		s_last_check = s_tasLastCheck;
 	}
 
 }

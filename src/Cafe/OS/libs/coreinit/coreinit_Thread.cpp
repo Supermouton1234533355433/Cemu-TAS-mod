@@ -1,6 +1,7 @@
 #include "Cafe/HW/MMU/MMU.h"
 
 bool TCLTASIsRingEmpty();
+#include "Cafe/OS/libs/vpad/TASMovie.h"
 
 namespace snd_core
 {
@@ -69,6 +70,8 @@ std::vector<OSThread_t*> s_activeThreads;
 
 
 void nnNfp_update();
+
+static uint64 s_tasCycleRemainder = 0; // part of a savestate
 
 namespace coreinit
 {
@@ -1143,7 +1146,6 @@ namespace coreinit
 			executedCycles -= hCPU->skippedCycles;
 		thread->totalCycles += (uint64)executedCycles;
 		// TAS: the three cores share one PC thread here but run side by side on the console
-		static uint64 s_tasCycleRemainder = 0;
 		s_tasCycleRemainder += (uint64)executedCycles;
 		LatteTAS::AdvanceClock(s_tasCycleRemainder / 3);
 		s_tasCycleRemainder %= 3;
@@ -1242,6 +1244,9 @@ namespace coreinit
 
 	// idle fiber per core if no thread is runnable
 	// this is necessary since we can't block in __OSThreadSwitchToNext() (__OSStoreThread + thread switch must happen inside same scheduler lock)
+	// the emulated core the idle loop looks at next, part of a savestate
+	sint32 s_tasIdleCore = 0;
+
 	void __OSThreadCoreIdle(void* unusedParam)
 	{
 		bool isMainCore = g_isMulticoreMode == false || t_assignedCoreIndex == 1;
@@ -1270,7 +1275,9 @@ namespace coreinit
 					if (!LatteTAS::AdvanceIdle())
 						std::this_thread::yield();
 				}
-				__OSCheckSystemEvents();
+				s_tasIdleCore = coreIndex;
+				__OSCheckSystemEvents(); // a savestate may be loaded in here
+				coreIndex = s_tasIdleCore;
 				if(g_isMulticoreMode == false)
 					coreIndex = (coreIndex + 1) % 3;
 			}
@@ -1703,6 +1710,9 @@ namespace coreinit
 		sint32 runQueueCount[3];
 		std::vector<std::pair<const void*, uint64>> alarms;
 		unsigned long long ticks, nextRefresh, frame;
+		sint32 idleCore;
+		uint64 cycleRemainder;
+		uint32 quantumSeed[PPC_CORE_COUNT];
 	};
 
 	static TASState s_tasState;
@@ -1736,6 +1746,10 @@ namespace coreinit
 		::snd_core::TASSaveVoices();
 		::snd_core::TASSaveAudioThread();
 		::snd_core::TASSaveAudioCounters();
+		s_tasState.idleCore = s_tasIdleCore;
+		s_tasState.cycleRemainder = s_tasCycleRemainder;
+		memcpy(s_tasState.quantumSeed, s_lehmer_lcg, sizeof(s_lehmer_lcg));
+		::TASMovie::SaveState();
 		for (int i = 0; i < 3; i++)
 			s_tasState.runQueueCount[i] = (sint32)g_coreRunQueueThreadCount[i].get();
 		s_tasState.ticks = LatteTAS::emulatedTicks;
@@ -1799,6 +1813,10 @@ namespace coreinit
 		::snd_core::TASLoadVoices();
 		::snd_core::TASLoadAudioThread();
 		::snd_core::TASLoadAudioCounters();
+		s_tasIdleCore = s_tasState.idleCore;
+		s_tasCycleRemainder = s_tasState.cycleRemainder;
+		memcpy(s_lehmer_lcg, s_tasState.quantumSeed, sizeof(s_lehmer_lcg));
+		::TASMovie::LoadState();
 		LatteTAS::nextRefresh = s_tasState.nextRefresh;
 		LatteTAS::frameCount = s_tasState.frame;
 		cemuLog_log(LogType::Force, "TAS state: loaded frame {}", s_tasState.frame);

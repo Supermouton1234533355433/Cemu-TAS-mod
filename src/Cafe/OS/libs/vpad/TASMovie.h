@@ -71,6 +71,7 @@ namespace TASMovie
 		size_t checked{0}, desyncAt{0}, badInputs{0};
 		std::string desyncWhat;
 		std::vector<Entry> entries;
+		unsigned rerecords{0};
 		size_t pauseAt{0}; // editor: pause once this many inputs have been used
 		size_t index{0};
 		uint32_t previousHold{0};
@@ -162,6 +163,8 @@ namespace TASMovie
 		g_state.out.imbue(std::locale::classic());
 		g_state.out.precision(9);
 		g_state.out << "# Cemu TAS movie v1\n";
+		g_state.path = path;
+		g_state.rerecords = 0;
 		g_state.exactLog = std::ofstream(WithSuffix(path, ".exact.txt"), std::ios::trunc);
 		g_state.path = path;
 		g_state.desyncLog = std::ofstream();
@@ -221,6 +224,7 @@ namespace TASMovie
 				list.push_back(v);
 		}
 		g_state.recordAfterPlayback = recordAfter;
+		g_state.rerecords = 0;
 		g_state.pauseAt = 0;
 		g_state.index = 0;
 		g_state.previousHold = 0;
@@ -569,6 +573,99 @@ namespace TASMovie
 		return (bool)out;
 	}
 
+	// ---- savestates ----
+	// keeps the comments and the first 'count' inputs of a movie, and counts one more rerecord
+	inline unsigned CutMovie(const std::filesystem::path& path, size_t count)
+	{
+		std::ifstream in(path);
+		std::vector<std::string> lines;
+		std::string line;
+		unsigned rerecords = 0;
+		size_t kept = 0;
+		while (std::getline(in, line))
+		{
+			if (line.rfind("# rerecords ", 0) == 0)
+				rerecords = (unsigned)std::strtoul(line.c_str() + 12, nullptr, 10);
+			else if (!line.empty() && line[0] != '#' && kept < count)
+			{
+				lines.push_back(line);
+				kept++;
+			}
+		}
+		in.close();
+		rerecords++;
+		std::error_code ec; // keep what was there before the cut
+		std::filesystem::copy_file(path, WithSuffix(path, ".backup.txt"), std::filesystem::copy_options::overwrite_existing, ec);
+		std::ofstream out(path, std::ios::trunc);
+		out << "# Cemu TAS movie v1\n# rerecords " << rerecords << '\n';
+		for (const auto& l : lines)
+			out << l << '\n';
+		return rerecords;
+	}
+
+	struct SavedState
+	{
+		Mode mode{Mode::Off};
+		size_t index{0};
+		uint32_t previousHold{0};
+		float lastRoll{0}, lastPitch{0}, lastAcc[3]{};
+	};
+	inline SavedState g_saved;
+
+	inline void SaveState()
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_saved = {g_state.mode, g_state.index, g_state.previousHold, g_state.lastRoll, g_state.lastPitch,
+			{g_state.lastAcc[0], g_state.lastAcc[1], g_state.lastAcc[2]}};
+	}
+
+	// rewinds the movie together with the game
+	inline void LoadState()
+	{
+		std::scoped_lock lock(g_state.mutex);
+		g_state.previousHold = g_saved.previousHold;
+		g_state.lastRoll = g_saved.lastRoll;
+		g_state.lastPitch = g_saved.lastPitch;
+		std::copy(g_saved.lastAcc, g_saved.lastAcc + 3, g_state.lastAcc);
+		g_state.pauseAt = 0;
+		if (g_state.desyncAt > g_saved.index)
+		{
+			g_state.desyncAt = g_state.badInputs = 0;
+			g_state.desyncLog.close();
+		}
+		g_state.checked = std::min(g_state.checked, g_saved.index);
+		if (g_state.mode == Mode::Record)
+		{
+			// throw away what was recorded after the state was saved
+			g_state.out.close();
+			g_state.exactLog.close();
+			g_state.rerecords = CutMovie(g_state.path, g_saved.index);
+			g_state.out.open(g_state.path, std::ios::app);
+			g_state.out.imbue(std::locale::classic());
+			g_state.out.precision(9);
+
+			const auto exactPath = WithSuffix(g_state.path, ".exact.txt");
+			std::ifstream in(exactPath);
+			std::vector<std::string> lines;
+			std::string line;
+			while (std::getline(in, line))
+			{
+				if (std::strtoull(line.c_str(), nullptr, 10) <= g_saved.index && !line.empty())
+					lines.push_back(line);
+			}
+			in.close();
+			g_state.exactLog.open(exactPath, std::ios::trunc);
+			for (const auto& l : lines)
+				g_state.exactLog << l << std::endl;
+			g_state.index = g_saved.index;
+		}
+		else if (g_saved.mode == Mode::Play && g_saved.index < g_state.entries.size())
+		{
+			g_state.mode = Mode::Play;
+			g_state.index = g_saved.index;
+		}
+	}
+
 	inline std::string StatusText()
 	{
 		std::scoped_lock lock(g_state.mutex);
@@ -583,7 +680,7 @@ namespace TASMovie
 		if (g_state.mode == Mode::Off)
 			return check;
 		if (g_state.mode == Mode::Record)
-			return "REC input " + std::to_string(g_state.index) + check;
+			return "REC input " + std::to_string(g_state.index) + "  rerecords " + std::to_string(g_state.rerecords) + check;
 		if (g_state.mode == Mode::Play)
 			return "PLAY input " + std::to_string(g_state.index) + "/" + std::to_string(g_state.entries.size()) + "  drift " + std::to_string(g_state.drift) + check;
 		return "";
