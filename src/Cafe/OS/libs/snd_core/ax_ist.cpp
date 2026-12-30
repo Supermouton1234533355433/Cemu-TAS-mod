@@ -1070,4 +1070,17 @@ namespace snd_core
 	{
 		return __AXIstIsProcessingFrame.load();
 	}
+	// savestates
+	static bool s_tasProcessingFrame;
+
+	void TASSaveAudioThread()
+	{
+		s_tasProcessingFrame = __AXIstIsProcessingFrame.load();
+	}
+
+	void TASLoadAudioThread()
+	{
+		__AXIstIsProcessingFrame.store(s_tasProcessingFrame);
+	}
+
 }

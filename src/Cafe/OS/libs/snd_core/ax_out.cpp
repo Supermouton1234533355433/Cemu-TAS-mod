@@ -543,4 +543,19 @@ namespace snd_core
 		}
 	}
 
+	// savestates: audio only continues while these two counters agree with the game's audio thread
+	static uint32 s_tasProcessedFrames, s_tasQueuedFrames;
+
+	void TASSaveAudioCounters()
+	{
+		s_tasProcessedFrames = numProcessedFrames;
+		s_tasQueuedFrames = numQueuedFramesSndGeneric;
+	}
+
+	void TASLoadAudioCounters()
+	{
+		numProcessedFrames = s_tasProcessedFrames;
+		numQueuedFramesSndGeneric = s_tasQueuedFrames;
+	}
+
 }

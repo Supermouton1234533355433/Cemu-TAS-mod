@@ -2,6 +2,16 @@
 
 bool TCLTASIsRingEmpty();
 
+namespace snd_core
+{
+	void TASSaveVoices();
+	void TASLoadVoices();
+	void TASSaveAudioThread();
+	void TASLoadAudioThread();
+	void TASSaveAudioCounters();
+	void TASLoadAudioCounters();
+}
+
 #include <thread>
 #include "Cafe/HW/Latte/Core/LatteTAS.h"
 
@@ -1723,6 +1733,9 @@ namespace coreinit
 		s_tasState.memory.resize(index);
 		s_tasState.activeThreads = s_activeThreads;
 		TASSaveAlarms(s_tasState.alarms);
+		::snd_core::TASSaveVoices();
+		::snd_core::TASSaveAudioThread();
+		::snd_core::TASSaveAudioCounters();
 		for (int i = 0; i < 3; i++)
 			s_tasState.runQueueCount[i] = (sint32)g_coreRunQueueThreadCount[i].get();
 		s_tasState.ticks = LatteTAS::emulatedTicks;
@@ -1783,6 +1796,9 @@ namespace coreinit
 		const uint64 timeAfter = OSGetTime();
 		TASLoadAlarms(s_tasState.alarms, now > s_tasState.ticks ? timeBefore - timeAfter : 0);
 		LatteTAS::reloadGpuBuffers = true;
+		::snd_core::TASLoadVoices();
+		::snd_core::TASLoadAudioThread();
+		::snd_core::TASLoadAudioCounters();
 		LatteTAS::nextRefresh = s_tasState.nextRefresh;
 		LatteTAS::frameCount = s_tasState.frame;
 		cemuLog_log(LogType::Force, "TAS state: loaded frame {}", s_tasState.frame);

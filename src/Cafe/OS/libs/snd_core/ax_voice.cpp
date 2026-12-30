@@ -1266,4 +1266,34 @@ namespace snd_core
 		vpbLoopTracker_prevCurrentOffset[voiceIndex] = currentOffset;
 		return vpbLoopTracker_loopCount[voiceIndex];
 	}
+	// savestates: the lists of voices are kept outside game memory
+	static struct
+	{
+		std::vector<AXVPB*> perPriority[AX_PRIORITY_MAX];
+		std::vector<AXVPB*> free;
+		uint32 protectionSize;
+		AXUSERPROTECTION userProtection[AX_MAX_VOICES];
+		AXUSERPROTECTION voiceProtection[AX_MAX_VOICES];
+	} s_tasVoices;
+
+	void TASSaveVoices()
+	{
+		for (int i = 0; i < AX_PRIORITY_MAX; i++)
+			s_tasVoices.perPriority[i] = __AXVoicesPerPriority[i];
+		s_tasVoices.free = __AXFreeVoices;
+		s_tasVoices.protectionSize = __AXUserProtectionArraySize;
+		memcpy(s_tasVoices.userProtection, __AXUserProtectionArray, sizeof(__AXUserProtectionArray));
+		memcpy(s_tasVoices.voiceProtection, __AXVoiceProtection, sizeof(__AXVoiceProtection));
+	}
+
+	void TASLoadVoices()
+	{
+		for (int i = 0; i < AX_PRIORITY_MAX; i++)
+			__AXVoicesPerPriority[i] = s_tasVoices.perPriority[i];
+		__AXFreeVoices = s_tasVoices.free;
+		__AXUserProtectionArraySize = s_tasVoices.protectionSize;
+		memcpy(__AXUserProtectionArray, s_tasVoices.userProtection, sizeof(__AXUserProtectionArray));
+		memcpy(__AXVoiceProtection, s_tasVoices.voiceProtection, sizeof(__AXVoiceProtection));
+	}
+
 }
