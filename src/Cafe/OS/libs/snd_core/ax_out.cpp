@@ -506,6 +506,12 @@ namespace snd_core
 		static auto s_last_check = emulatedNow();
 
 		const auto now = emulatedNow();
+		// the clock goes backwards when a savestate is loaded
+		if (s_ax_interval_timer > now || s_last_check > now)
+		{
+			s_ax_interval_timer = now - kWaitDuration;
+			s_last_check = now - kWaitDuration;
+		}
 
 		const auto diff = (now - s_ax_interval_timer);
 

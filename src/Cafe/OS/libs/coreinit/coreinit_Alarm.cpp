@@ -116,6 +116,31 @@ namespace coreinit
 			return currentTick >= g_soonestAlarm;
 		}
 
+		// savestates: remember when each alarm was due to fire
+		static void TASSave(std::vector<std::pair<const void*, uint64>>& saved)
+		{
+			saved.clear();
+			for (OSHostAlarm* alarm : g_activeAlarmList)
+				saved.emplace_back(alarm, alarm->m_nextFire);
+		}
+
+		// alarms that existed when saving get their old time back, newer ones move back with the clock
+		static void TASLoad(const std::vector<std::pair<const void*, uint64>>& saved, uint64 rewound)
+		{
+			std::vector<OSHostAlarm*> alarms(g_activeAlarmList.begin(), g_activeAlarmList.end());
+			g_activeAlarmList.clear();
+			for (OSHostAlarm* alarm : alarms)
+			{
+				auto it = std::find_if(saved.begin(), saved.end(), [alarm](const auto& s) { return s.first == alarm; });
+				if (it != saved.end())
+					alarm->m_nextFire = it->second;
+				else if (alarm->m_nextFire >= rewound)
+					alarm->m_nextFire -= rewound;
+				g_activeAlarmList.emplace(alarm);
+			}
+			updateEarliestAlarmAtomic();
+		}
+
         static void Reset()
         {
             g_activeAlarmList.clear();
@@ -160,6 +185,20 @@ namespace coreinit
 	void OSHostAlarmDestroy(OSHostAlarm* hostAlarm)
 	{
 		delete hostAlarm;
+	}
+
+	void TASSaveAlarms(std::vector<std::pair<const void*, uint64>>& saved)
+	{
+		__OSLockScheduler();
+		OSHostAlarm::TASSave(saved);
+		__OSUnlockScheduler();
+	}
+
+	void TASLoadAlarms(const std::vector<std::pair<const void*, uint64>>& saved, uint64 rewound)
+	{
+		__OSLockScheduler();
+		OSHostAlarm::TASLoad(saved, rewound);
+		__OSUnlockScheduler();
 	}
 
 	void alarm_update()

@@ -1681,6 +1681,9 @@ namespace coreinit
 		uint32 selectedCore;
 	};
 
+	void TASSaveAlarms(std::vector<std::pair<const void*, uint64>>& saved);
+	void TASLoadAlarms(const std::vector<std::pair<const void*, uint64>>& saved, uint64 rewound);
+
 	struct TASState
 	{
 		bool valid{false};
@@ -1688,6 +1691,7 @@ namespace coreinit
 		std::vector<std::vector<uint8>> memory;
 		std::vector<OSThread_t*> activeThreads;
 		sint32 runQueueCount[3];
+		std::vector<std::pair<const void*, uint64>> alarms;
 		unsigned long long ticks, nextRefresh, frame;
 	};
 
@@ -1718,6 +1722,7 @@ namespace coreinit
 		}
 		s_tasState.memory.resize(index);
 		s_tasState.activeThreads = s_activeThreads;
+		TASSaveAlarms(s_tasState.alarms);
 		for (int i = 0; i < 3; i++)
 			s_tasState.runQueueCount[i] = (sint32)g_coreRunQueueThreadCount[i].get();
 		s_tasState.ticks = LatteTAS::emulatedTicks;
@@ -1771,7 +1776,13 @@ namespace coreinit
 		s_activeThreads = s_tasState.activeThreads;
 		for (int i = 0; i < 3; i++)
 			g_coreRunQueueThreadCount[i].set(s_tasState.runQueueCount[i]);
+		const uint64 now = LatteTAS::emulatedTicks;
+		// alarm times are in timer ticks, the same unit as OSGetTime
+		const uint64 timeBefore = OSGetTime();
 		LatteTAS::emulatedTicks = s_tasState.ticks;
+		const uint64 timeAfter = OSGetTime();
+		TASLoadAlarms(s_tasState.alarms, now > s_tasState.ticks ? timeBefore - timeAfter : 0);
+		LatteTAS::reloadGpuBuffers = true;
 		LatteTAS::nextRefresh = s_tasState.nextRefresh;
 		LatteTAS::frameCount = s_tasState.frame;
 		cemuLog_log(LogType::Force, "TAS state: loaded frame {}", s_tasState.frame);

@@ -11,6 +11,8 @@ namespace LatteTAS
 	inline std::atomic<int> speedPercent{100};
 	// savestate: 1 = save, 2 = load, handled while paused
 	inline std::atomic<int> stateRequest{0};
+	// set after loading a state: the GPU's copies of game memory are out of date
+	inline std::atomic<bool> reloadGpuBuffers{false};
 	// emulated core clock ticks in one 59.94 Hz frame
 	constexpr unsigned long long ticksPerFrame = 1243125000ull * 1001ull / 60000ull;
 

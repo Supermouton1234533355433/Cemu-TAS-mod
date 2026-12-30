@@ -1,3 +1,4 @@
+#include "Cafe/HW/Latte/Core/LatteTAS.h"
 #include "Cafe/HW/Latte/Renderer/Renderer.h"
 #include "util/ChunkedHeap/ChunkedHeap.h"
 #include "util/helpers/fspinlock.h"
@@ -1711,6 +1712,14 @@ void LatteBufferCache_notifyDCFlush(MPTR address, uint32 size)
 
 void LatteBufferCache_processDCFlushQueue()
 {
+	if (LatteTAS::reloadGpuBuffers.exchange(false))
+	{
+		for (BufferCacheNode* node : s_allCacheNodes)
+		{
+			if (!node->HasStreamoutData()) // streamout data only exists on the GPU
+				node->invalidate(node->GetRangeBegin(), node->GetRangeEnd());
+		}
+	}
 	if (s_DCFlushQueue->Empty()) // quick check to avoid locking if there is no work to do
 		return;
 	g_spinlockDCFlushQueue.lock();
